@@ -1,0 +1,2 @@
+# Optional native desktop window. Core Web/API installation does not require these.
+pywebview>=5.0

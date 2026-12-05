@@ -1,0 +1,3 @@
+# Optional local source-separation dependency; install only when needed.
+# Check Demucs' current compatibility with your Python / PyTorch / hardware first.
+demucs>=4.0.1

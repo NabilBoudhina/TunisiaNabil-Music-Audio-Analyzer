@@ -1,0 +1,242 @@
+{
+  "regions": [
+    "North Africa",
+    "Middle East",
+    "Sub-Saharan Africa",
+    "Europe",
+    "North America",
+    "Latin America",
+    "South Asia",
+    "East Asia",
+    "Southeast Asia",
+    "Oceania",
+    "Global/Hybrid"
+  ],
+  "traditions": [
+    "Tunisian",
+    "Maghrebi",
+    "Arabic",
+    "Middle Eastern",
+    "African",
+    "West African",
+    "Western art music",
+    "Western popular music",
+    "Latin",
+    "South Asian",
+    "East Asian",
+    "Global",
+    "Global fusion",
+    "Other/unspecified"
+  ],
+  "genres": [
+    "Malouf",
+    "Mezwed",
+    "Tunisian Shaabi",
+    "Tunisian Rap",
+    "Raï",
+    "Algerian Chaabi",
+    "Moroccan Chaabi",
+    "Arabic Pop",
+    "Khaliji",
+    "Levantine Pop",
+    "Afrobeat",
+    "Afropop",
+    "Amapiano",
+    "Highlife",
+    "Mbalax",
+    "Pop",
+    "Rock",
+    "Hip-Hop",
+    "Rap",
+    "R&B",
+    "Jazz",
+    "Blues",
+    "Classical",
+    "Baroque",
+    "Romantic",
+    "Contemporary Classical",
+    "EDM",
+    "House",
+    "Techno",
+    "Trap",
+    "Drum & Bass",
+    "Reggae",
+    "Salsa",
+    "Samba",
+    "Flamenco",
+    "Other/unspecified"
+  ],
+  "instruments": [
+    {
+      "name": "Oud",
+      "family": "strings_plucked",
+      "traditions": [
+        "Tunisian",
+        "Maghrebi",
+        "Arabic"
+      ]
+    },
+    {
+      "name": "Ney",
+      "family": "winds_woodwind",
+      "traditions": [
+        "Tunisian",
+        "Maghrebi",
+        "Arabic"
+      ]
+    },
+    {
+      "name": "Qanun",
+      "family": "strings_plucked",
+      "traditions": [
+        "Arabic",
+        "Middle Eastern"
+      ]
+    },
+    {
+      "name": "Violin",
+      "family": "strings_bowed",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Rebab / Rababa",
+      "family": "strings_bowed",
+      "traditions": [
+        "Maghrebi",
+        "Arabic",
+        "African"
+      ]
+    },
+    {
+      "name": "Bendir",
+      "family": "percussion",
+      "traditions": [
+        "Tunisian",
+        "Maghrebi"
+      ]
+    },
+    {
+      "name": "Darbuka / Darbouka",
+      "family": "percussion",
+      "traditions": [
+        "Arabic",
+        "Maghrebi"
+      ]
+    },
+    {
+      "name": "Mezwed bagpipe",
+      "family": "winds_woodwind",
+      "traditions": [
+        "Tunisian"
+      ]
+    },
+    {
+      "name": "Kora",
+      "family": "strings_plucked",
+      "traditions": [
+        "West African"
+      ]
+    },
+    {
+      "name": "Balafon",
+      "family": "percussion",
+      "traditions": [
+        "West African"
+      ]
+    },
+    {
+      "name": "Talking Drum",
+      "family": "percussion",
+      "traditions": [
+        "West African"
+      ]
+    },
+    {
+      "name": "Djembe",
+      "family": "percussion",
+      "traditions": [
+        "West African"
+      ]
+    },
+    {
+      "name": "Piano",
+      "family": "keyboard",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Acoustic guitar",
+      "family": "strings_plucked",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Electric guitar",
+      "family": "strings_plucked",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Bass guitar",
+      "family": "strings_plucked",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Drum kit",
+      "family": "percussion",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Saxophone",
+      "family": "winds_woodwind",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Trumpet",
+      "family": "winds_brass",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Synthesizer",
+      "family": "electronic",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Sampler",
+      "family": "electronic",
+      "traditions": [
+        "Global"
+      ]
+    },
+    {
+      "name": "Drum machine",
+      "family": "electronic",
+      "traditions": [
+        "Global"
+      ]
+    }
+  ],
+  "rights_statuses": [
+    "unknown",
+    "owned",
+    "public_domain",
+    "licensed",
+    "permission_pending",
+    "restricted"
+  ]
+}
