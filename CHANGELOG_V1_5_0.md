@@ -29,7 +29,7 @@
 - Applied EBU Tech 3342 absolute gate (-70 LUFS), relative gate (-20 LU below the absolute-gated power mean), and nearest-index P10/P95 calculation.
 - Output field renamed to `lra_ebu_tech3342_lu` to distinguish it from historical approximate values.
 - Added regression tests for the published gating example, silence, non-finite values, percentile selection, 3-second windowing and supported channel layouts.
-- This is a validation-branch change. It has not yet been merged into main or deployed. True Peak remains unchanged and is scheduled for the next validation stage.
+- This is a validation-branch change. It has not yet been merged into main or deployed. The four published synthetic LRA minimum-requirement cases pass within ±1 LU. The two authentic programme cases (NLR/WLR) remain unverified until the official audio files are available.
 
 
 ## True Peak algorithm correction — validation branch
@@ -39,8 +39,8 @@
 - Output field renamed from `true_peak_dbfs_4x` to `true_peak_dbtp_16x`; the metric is reported in dBTP.
 - Added regression tests for intersample peaks, sample-peak comparison, independent stereo-channel measurement and invalid input.
 - The implementation follows the ITU-R BS.1770-5 Annex 2 oversampling/interpolation approach and uses a higher oversampling ratio, but it is not a bit-exact implementation of the Annex's illustrative 4-phase FIR coefficient set. It must therefore be described as a high-resolution estimate, not as formal meter certification.
-- Tests have been added but have not yet been executed in CI or locally. The branch has not been merged into main or deployed to Render.
+- CI verification on 11 December 2026: the full repository test suite passed (118 passed, 0 failed, 5 warnings) on the validation branch. This includes the four synthetic EBU Tech 3342 tone cases and True Peak unit tests. The branch has not been merged into main or deployed to Render.
 
 - Updated the frontend metric labels and dynamics chart to display the new LRA and True Peak fields, with explicit legacy labels/fallbacks for previously stored analyses.
 - Updated benchmark, stem-comparison and advanced-analysis metric selection to include the new fields while retaining historical fields for backward compatibility.
-- A local numerical sanity check of the interpolation routine produced a +0.768 dB intersample increase on the designed sinusoid and a +0.057 dB increase on a second sine test. This is a small synthetic check only; the repository pytest suite has not been run.
+- Synthetic True Peak tests pass in CI, including an inter-sample peak case and independent stereo-channel measurement. These tests are software regression checks, not a comparison against the official ITU/EBU reference vectors.
