@@ -23,7 +23,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r backend/requirements.txt
           python -m pip install pytest
-      - name: Run regression tests
+      - name: Run full regression suite
         env:
           PYTHONPATH: .
-        run: pytest -q tests/test_lra_ebu.py tests/test_true_peak.py
+        run: pytest -q tests
