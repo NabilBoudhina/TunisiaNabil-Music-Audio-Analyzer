@@ -95,6 +95,25 @@ def loudness_range_ebu(channels, sr):
     """EBU Tech 3342 LRA from ungated 3 s short-term loudness at 10 Hz."""
     return lra_from_short_term_loudness(short_term_loudness_ebu(channels, sr))
 
+def measure_loudness_metrics(channels, sr):
+    """Measure integrated loudness and LRA independently.
+
+    A failure in one analysis must not discard a valid result from the other.
+    """
+    integrated = None
+    lra = None
+    try:
+        meter = pyln.Meter(sr)
+        integrated = float(meter.integrated_loudness(np.asarray(channels).T))
+    except Exception:
+        pass
+    try:
+        lra = loudness_range_ebu(channels, sr)
+    except Exception:
+        pass
+    return integrated, lra
+
+
 def analyze_audio(path, original_name):
     y, sr = librosa.load(path, sr=None, mono=False, dtype=np.float64)
     channels = y[np.newaxis, :] if y.ndim == 1 else y
@@ -102,14 +121,7 @@ def analyze_audio(path, original_name):
     peak = float(np.max(np.abs(channels)))
     rms_ch = np.sqrt(np.mean(channels ** 2, axis=1))
     rms = float(np.sqrt(np.mean(channels ** 2)))
-    integrated = None
-    lra = None
-    try:
-        meter = pyln.Meter(sr)
-        integrated = float(meter.integrated_loudness(channels.T))
-        lra = loudness_range_ebu(channels, sr)
-    except Exception:
-        pass
+    integrated, lra = measure_loudness_metrics(channels, sr)
     # Welch power spectrum, averaged over channels.
     freqs, ps = welch(channels, fs=sr, nperseg=min(8192, channels.shape[1]), axis=1)
     power = np.mean(ps, axis=0)
