@@ -82,3 +82,36 @@ def test_lra_survives_integrated_loudness_failure(monkeypatch):
 
     assert integrated is None
     assert lra == 5.5
+
+
+def _stereo_tone_segment(sr, seconds, level_dbfs):
+    time = np.arange(int(sr * seconds), dtype=np.float64) / sr
+    amplitude = 10.0 ** (level_dbfs / 20.0)
+    tone = amplitude * np.sin(2.0 * np.pi * 1000.0 * time)
+    return np.vstack((tone, tone))
+
+
+def test_ebu_tech3342_minimum_requirement_tone_signals():
+    """Check the four published EBU Tech 3342 LRA tone test cases.
+
+    Expected values and +/-1 LU tolerances are taken from Table 1
+    (minimum requirements test signals), EBU Tech 3342 v4, 2023.
+    """
+    sr = 48000
+    cases = [
+        ([-20.0, -30.0], 10.0),
+        ([-20.0, -15.0], 5.0),
+        ([-40.0, -20.0], 20.0),
+        ([-50.0, -35.0, -20.0, -35.0, -50.0], 15.0),
+    ]
+    for levels, expected_lra in cases:
+        signal = np.concatenate(
+            [_stereo_tone_segment(sr, 20.0, level) for level in levels],
+            axis=1,
+        )
+        measured_lra = loudness_range_ebu(signal, sr)
+        assert measured_lra is not None
+        assert abs(measured_lra - expected_lra) <= 1.0, (
+            f"EBU test levels {levels}: expected {expected_lra} +/- 1 LU, "
+            f"measured {measured_lra:.3f} LU"
+        )
