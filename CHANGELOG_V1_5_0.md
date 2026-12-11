@@ -39,8 +39,17 @@
 - Output field renamed from `true_peak_dbfs_4x` to `true_peak_dbtp_16x`; the metric is reported in dBTP.
 - Added regression tests for intersample peaks, sample-peak comparison, independent stereo-channel measurement and invalid input.
 - The implementation follows the ITU-R BS.1770-5 Annex 2 oversampling/interpolation approach and uses a higher oversampling ratio, but it is not a bit-exact implementation of the Annex's illustrative 4-phase FIR coefficient set. It must therefore be described as a high-resolution estimate, not as formal meter certification.
-- CI verification on 11 December 2026: the full repository test suite passed (118 passed, 0 failed, 5 warnings) on the validation branch. This includes the four synthetic EBU Tech 3342 tone cases and True Peak unit tests. The branch has not been merged into main or deployed to Render.
+- CI verification on 11 December 2026: the full repository test suite passed (123 passed, 0 failed, 5 warnings) on the validation branch. This includes the four synthetic EBU Tech 3342 tone cases and True Peak unit tests. The branch has not been merged into main or deployed to Render.
 
 - Updated the frontend metric labels and dynamics chart to display the new LRA and True Peak fields, with explicit legacy labels/fallbacks for previously stored analyses.
 - Updated benchmark, stem-comparison and advanced-analysis metric selection to include the new fields while retaining historical fields for backward compatibility.
 - Synthetic True Peak tests pass in CI, including an inter-sample peak case and independent stereo-channel measurement. These tests are software regression checks, not a comparison against the official ITU/EBU reference vectors.
+
+
+### True Peak validation update — 11 December 2026
+
+- Added five synthetic regression tests corresponding to EBU Tech 3341:2023 minimum-requirement cases 15–19 (48 kHz stereo sine signals at the specified normalized frequencies, amplitudes and phases).
+- Each test checks the published acceptance interval (+0.2/−0.4 dB around the expected maximum true-peak level).
+- CI passed after this addition: 123 passed, 0 failed, 5 warnings.
+- Cases 20–23 remain pending. They require synthesizing the composite signal at 4× the target sample rate, low-pass anti-alias filtering, and downsampling with each of the four specified phase offsets (0–3 samples at 4× rate). These are not represented by the five new sine-wave tests.
+- No official EBU audio test set was downloaded or measured in this run. Passing the synthetic regression tests does not establish full EBU/ITU compliance.
