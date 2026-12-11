@@ -53,3 +53,18 @@
 - CI passed after this addition: 123 passed, 0 failed, 5 warnings.
 - Cases 20–23 remain pending. They require synthesizing the composite signal at 4× the target sample rate, low-pass anti-alias filtering, and downsampling with each of the four specified phase offsets (0–3 samples at 4× rate). These are not represented by the five new sine-wave tests.
 - No official EBU audio test set was downloaded or measured in this run. Passing the synthetic regression tests does not establish full EBU/ITU compliance.
+
+
+### Cases 20–23: reference-signal handling decision — 11 December 2026
+
+The official EBU Tech 3341:2023 Table 1 defines cases 20–23 as one composite signal synthesized at 4 × the target sample rate, low-pass anti-alias filtered, then downsampled with offsets 0, 1, 2, and 3 samples at the 4 × rate. The expected maximum true-peak level is 0.0 dBTP with a tolerance of +0.2/−0.4 dBTP for each case.
+
+These four cases are not ordinary sine-wave cases. A hand-written approximation that chooses its own transient phase, filter design, fade, or downsampling alignment could create a different test signal and produce a misleading pass/fail result. Therefore TNMAA will not label a locally improvised signal as an official EBU case.
+
+Validation status:
+- Cases 15–19: synthetic regression tests are implemented; CI passed.
+- Cases 20–23: specification reviewed; official/reference signal generation or EBU test-set fixtures are still required before claiming the cases have been executed.
+- The EBU document states that the total measurement error includes both pass-band ripple in the upsampling filter and true-peak under-read. Passing only the five sine tests is not sufficient to claim EBU minimum-requirement compliance.
+
+Official reference: EBU Tech 3341:2023, Table 1, cases 20–23 and section 2.6 (True peak measurement): https://tech.ebu.ch/docs/tech/tech3341.pdf
+Official EBU Loudness Test Set: https://tech.ebu.ch/publications/ebu_loudness_test_set
