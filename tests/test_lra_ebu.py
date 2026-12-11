@@ -1,0 +1,44 @@
+import numpy as np
+
+from backend.analyzer import (
+    lra_from_short_term_loudness,
+    short_term_loudness_ebu,
+)
+
+
+def test_lra_ebu_tech3342_reference_example():
+    # Example demonstrates the absolute and relative gates:
+    # -90 is removed by the absolute gate; -60 is removed by the relative gate.
+    values = [-90.0] + [-60.0] * 10 + [-26.0] * 10 + [-18.0] * 10
+    assert lra_from_short_term_loudness(values) == 8.0
+
+
+def test_lra_returns_none_when_no_values_survive_absolute_gate():
+    assert lra_from_short_term_loudness([-90.0, -80.0, np.nan]) is None
+
+
+def test_lra_ignores_non_finite_values():
+    values = [-26.0] * 10 + [-18.0] * 10 + [np.nan, np.inf]
+    assert lra_from_short_term_loudness(values) == 8.0
+
+
+def test_lra_uses_nearest_rank_style_ebu_percentile_indices():
+    # 20 valid readings: nearest-index P10 selects index 2, P95 index 18.
+    values = np.arange(20, dtype=float) - 30.0
+    result = lra_from_short_term_loudness(values)
+    assert result == 16.0
+
+
+def test_short_term_loudness_uses_3s_window_and_10hz_hop():
+    sr = 8000
+    time = np.arange(sr * 4, dtype=float) / sr
+    signal = 0.1 * np.sin(2 * np.pi * 1000 * time)
+    readings = short_term_loudness_ebu(signal[np.newaxis, :], sr)
+    # 4 s source + 1.5 s latency padding; 3 s window; 0.1 s hop.
+    assert readings.size == 26
+    assert np.all(np.isfinite(readings))
+
+
+def test_short_term_loudness_rejects_unsupported_channel_layout():
+    with np.testing.assert_raises(ValueError):
+        short_term_loudness_ebu(np.zeros((3, 40000)), 8000)
