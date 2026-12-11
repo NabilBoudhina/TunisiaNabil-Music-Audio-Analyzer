@@ -27,8 +27,8 @@ def short_term_loudness_ebu(channels, sr):
     applied here because EBU Tech 3342 defines its own cascaded LRA gates.
     """
     audio = np.asarray(channels, dtype=np.float64)
-    if audio.ndim != 2 or audio.shape[0] < 1 or audio.shape[0] > 5:
-        raise ValueError("LRA supports 1 to 5 channels in BS.1770 channel order.")
+    if audio.ndim != 2 or audio.shape[0] < 1 or audio.shape[0] > 2:
+        raise ValueError("LRA supports mono or stereo audio; multichannel layouts require explicit channel mapping.")
     window = int(round(3.0 * sr))
     hop = max(1, int(round(0.1 * sr)))
     if audio.shape[1] < window:
@@ -40,9 +40,8 @@ def short_term_loudness_ebu(channels, sr):
         for ch in range(weighted.shape[1]):
             weighted[:, ch] = filter_stage.apply_filter(weighted[:, ch])
 
-    # BS.1770 channel gains: L/R/C/Ls/Rs. LFE is not included in this
-    # supported 5-channel layout; TNMAA's current inputs are mono/stereo.
-    gains = np.asarray([1.0, 1.0, 1.0, 1.41, 1.41][:weighted.shape[1]])
+    # TNMAA currently supports mono/stereo here; both channels have unit gain.
+    gains = np.ones(weighted.shape[1], dtype=np.float64)
     padded = np.pad(weighted, ((0, int(round(1.5 * sr))), (0, 0)))
     values = []
     for start in range(0, padded.shape[0] - window + 1, hop):
