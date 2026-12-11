@@ -3,6 +3,7 @@ import numpy as np
 from backend import analyzer
 from backend.analyzer import (
     lra_from_short_term_loudness,
+    loudness_range_ebu,
     short_term_loudness_ebu,
     measure_loudness_metrics,
 )
