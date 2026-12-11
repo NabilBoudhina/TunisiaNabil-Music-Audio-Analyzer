@@ -1,4 +1,5 @@
 import json
+import pytest
 from fastapi.testclient import TestClient
 import backend.main as main
 
@@ -36,7 +37,7 @@ def test_evolution_fits_reference_trend_and_keeps_experimental_separate(tmp_path
     assert [x['year'] for x in item['reference_points']] == [2020, 2021, 2023]
     assert len(item['experimental_points']) == 1
     assert item['trend']['n'] == 3
-    assert item['trend']['slope_per_year'] == 2.0
+    assert item['trend']['slope_per_year'] == pytest.approx(2.0)
     assert item['trend']['pearson_r'] > 0.99
     csv_response = client.get(f'/api/benchmarks/{set_id}/evolution.csv')
     assert csv_response.status_code == 200
