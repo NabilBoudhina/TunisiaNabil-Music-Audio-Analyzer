@@ -19,3 +19,14 @@
 ## Verification
 - Unit and API tests cover parsing, overlap rejection, temporal alignment, coverage exclusions, optional feature correlations and CSV export.
 - Synthetic test data verify software behaviour only; they are not evidence about real songs or audience behaviour.
+
+
+## LRA algorithm correction — validation branch
+
+- Replaced the previous approximate 3-second / 50%-overlap calculation with ungated BS.1770 K-weighted short-term loudness windows.
+- Short-term window: 3 seconds; hop: 100 ms (10 Hz).
+- Added 1.5 seconds of trailing silence to flush the final short-term window.
+- Applied EBU Tech 3342 absolute gate (-70 LUFS), relative gate (-20 LU below the absolute-gated power mean), and nearest-index P10/P95 calculation.
+- Output field renamed to `lra_ebu_tech3342_lu` to distinguish it from historical approximate values.
+- Added regression tests for the published gating example, silence, non-finite values, percentile selection, 3-second windowing and supported channel layouts.
+- This is a validation-branch change. It has not yet been merged into main or deployed. True Peak remains unchanged and is scheduled for the next validation stage.
