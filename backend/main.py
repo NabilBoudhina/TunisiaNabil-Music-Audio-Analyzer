@@ -593,8 +593,8 @@ def list_benchmarks():
 
 # --- V0.9.7 · measured reference-benchmark dashboard ------------------------
 _BENCHMARK_METRICS = (
-    'integrated_lufs_ebu_r128', 'lra_approx_lu', 'sample_peak_dbfs',
-    'true_peak_dbfs_4x', 'rms_dbfs', 'crest_factor_db',
+    'integrated_lufs_ebu_r128', 'lra_ebu_tech3342_lu', 'lra_approx_lu', 'sample_peak_dbfs',
+    'true_peak_dbtp_16x', 'true_peak_dbfs_4x', 'rms_dbfs', 'crest_factor_db',
     'spectral_centroid_hz_mean', 'spectral_bandwidth_hz_mean',
     'spectral_rolloff_85_hz_mean', 'spectral_flatness_mean',
     'estimated_tempo_bpm', 'stereo_correlation', 'side_to_mid_db',
@@ -1882,8 +1882,8 @@ def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
  def numeric_metrics(row):
   payload=json.loads(row['result_json']); analysis=payload.get('analysis',{}); special=payload.get('specialized_summary',{})
   metrics={}
-  keys=['duration_seconds','sample_peak_dbfs','true_peak_dbfs_4x','rms_dbfs','crest_factor_db',
-        'integrated_lufs_ebu_r128','lra_approx_lu','spectral_centroid_hz_mean',
+  keys=['duration_seconds','sample_peak_dbfs','true_peak_dbtp_16x','true_peak_dbfs_4x','rms_dbfs','crest_factor_db',
+        'integrated_lufs_ebu_r128','lra_ebu_tech3342_lu','lra_approx_lu','spectral_centroid_hz_mean',
         'spectral_bandwidth_hz_mean','spectral_rolloff_85_hz_mean','spectral_flatness_mean','estimated_tempo_bpm']
   for key in keys:
    value=analysis.get(key)
