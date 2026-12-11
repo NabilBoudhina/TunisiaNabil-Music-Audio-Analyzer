@@ -12,10 +12,27 @@ BANDS = [(20, 60, 'sub_bass'), (60, 120, 'bass'), (120, 250, 'low_mid'),
 def db20(x):
     return float(20 * np.log10(max(float(x), 1e-12)))
 
-def true_peak_dbfs(channels, oversample=4):
+def true_peak_dbtp(channels, oversample=16):
+    """Estimate true peak using 16x polyphase FIR interpolation.
+
+    The 16x rate reduces the theoretical inter-sample under-read relative
+    to 4x. scipy.signal.resample_poly applies a zero-phase low-pass FIR
+    interpolation filter. This is a high-resolution estimate based on the
+    ITU-R BS.1770-5 Annex 2 approach; it is not claimed to be a bit-exact
+    implementation of the Annex's illustrative 4-phase coefficient set.
+    """
+    if not isinstance(oversample, int) or oversample < 4:
+        raise ValueError("True-peak oversampling factor must be an integer >= 4.")
+    audio = np.asarray(channels, dtype=np.float64)
+    if audio.ndim != 2 or audio.shape[0] < 1:
+        raise ValueError("True-peak input must have shape (channels, samples).")
+    if audio.shape[1] == 0 or not np.all(np.isfinite(audio)):
+        raise ValueError("True-peak input must be non-empty and finite.")
     peak = 0.0
-    for ch in channels:
-        up = resample_poly(np.asarray(ch, dtype=np.float64), oversample, 1)
+    for ch in audio:
+        # Padding reduces edge transients from the interpolation filter.
+        padded = np.pad(ch, (32, 32), mode="constant")
+        up = resample_poly(padded, oversample, 1, window=("kaiser", 8.6))
         peak = max(peak, float(np.max(np.abs(up))))
     return db20(peak)
 
@@ -114,7 +131,7 @@ def analyze_audio(path, original_name):
         'file_name': original_name, 'sample_rate_hz': int(sr), 'channels': int(channels.shape[0]),
         'duration_seconds': round(mono.size / sr, 3),
         'sample_peak_dbfs': round(db20(peak), 3),
-        'true_peak_dbfs_4x': round(true_peak_dbfs(channels), 3),
+        'true_peak_dbtp_16x': round(true_peak_dbtp(channels), 3),
         'rms_dbfs': round(db20(rms), 3),
         'crest_factor_db': round(db20(peak) - db20(rms), 3),
         'integrated_lufs_ebu_r128': round(integrated, 3) if integrated is not None else None,
@@ -128,7 +145,7 @@ def analyze_audio(path, original_name):
         'channel_rms_dbfs': [round(db20(x), 3) for x in rms_ch],
         'measurement_notes': [
             'Integrated LUFS uses a BS.1770/EBU R128-style meter (pyloudnorm).',
-            'True Peak is a 4x oversampled estimate; encoder-dependent inter-sample peaks may differ.',
+            'True Peak is estimated by 16x polyphase FIR interpolation (dBTP); it follows the ITU-R BS.1770-5 Annex 2 oversampling approach but is not a bit-exact implementation of its illustrative 4-phase FIR coefficients.',
             'LRA uses ungated 3-second BS.1770 K-weighted short-term loudness at 10 Hz, followed by EBU Tech 3342 absolute/relative gating and nearest-index P10/P95.',
             'LRA values for programmes shorter than 60 seconds should be interpreted cautiously; very short files may not yield a stable descriptor.',
             'Tempo is an algorithmic estimate and must be checked against musical meter and listening.',
