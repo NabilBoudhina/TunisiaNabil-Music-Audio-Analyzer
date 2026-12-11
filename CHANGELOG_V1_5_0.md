@@ -40,3 +40,7 @@
 - Added regression tests for intersample peaks, sample-peak comparison, independent stereo-channel measurement and invalid input.
 - The implementation follows the ITU-R BS.1770-5 Annex 2 oversampling/interpolation approach and uses a higher oversampling ratio, but it is not a bit-exact implementation of the Annex's illustrative 4-phase FIR coefficient set. It must therefore be described as a high-resolution estimate, not as formal meter certification.
 - Tests have been added but have not yet been executed in CI or locally. The branch has not been merged into main or deployed to Render.
+
+- Updated the frontend metric labels and dynamics chart to display the new LRA and True Peak fields, with explicit legacy labels/fallbacks for previously stored analyses.
+- Updated benchmark, stem-comparison and advanced-analysis metric selection to include the new fields while retaining historical fields for backward compatibility.
+- A local numerical sanity check of the interpolation routine produced a +0.768 dB intersample increase on the designed sinusoid and a +0.057 dB increase on a second sine test. This is a small synthetic check only; the repository pytest suite has not been run.
