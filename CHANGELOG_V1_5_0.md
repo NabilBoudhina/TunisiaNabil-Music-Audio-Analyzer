@@ -30,3 +30,13 @@
 - Output field renamed to `lra_ebu_tech3342_lu` to distinguish it from historical approximate values.
 - Added regression tests for the published gating example, silence, non-finite values, percentile selection, 3-second windowing and supported channel layouts.
 - This is a validation-branch change. It has not yet been merged into main or deployed. True Peak remains unchanged and is scheduled for the next validation stage.
+
+
+## True Peak algorithm correction — validation branch
+
+- Replaced the previous 4x default-polyphase estimate with a 16x polyphase FIR interpolation estimate using a Kaiser-windowed low-pass filter.
+- Added 128-sample zero padding at both boundaries to reduce interpolation-filter edge effects.
+- Output field renamed from `true_peak_dbfs_4x` to `true_peak_dbtp_16x`; the metric is reported in dBTP.
+- Added regression tests for intersample peaks, sample-peak comparison, independent stereo-channel measurement and invalid input.
+- The implementation follows the ITU-R BS.1770-5 Annex 2 oversampling/interpolation approach and uses a higher oversampling ratio, but it is not a bit-exact implementation of the Annex's illustrative 4-phase FIR coefficient set. It must therefore be described as a high-resolution estimate, not as formal meter certification.
+- Tests have been added but have not yet been executed in CI or locally. The branch has not been merged into main or deployed to Render.
