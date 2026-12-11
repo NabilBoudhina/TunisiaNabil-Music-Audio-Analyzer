@@ -31,7 +31,7 @@ def true_peak_dbtp(channels, oversample=16):
     peak = 0.0
     for ch in audio:
         # Padding reduces edge transients from the interpolation filter.
-        padded = np.pad(ch, (32, 32), mode="constant")
+        padded = np.pad(ch, (128, 128), mode="constant")
         up = resample_poly(padded, oversample, 1, window=("kaiser", 8.6))
         peak = max(peak, float(np.max(np.abs(up))))
     return db20(peak)
