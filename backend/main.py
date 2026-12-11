@@ -26,6 +26,10 @@ from .multilabel_instruments import multilabel_readiness, evaluate_multilabel_ba
 from .source_separation import demucs_available, separate_audio, validate_model, model_weights_cached, ALLOWED_MODELS
 import hashlib
 import uuid
+import asyncio, socket, logging, urllib.request, urllib.parse
+from .worker_supervisor import run_worker_with_retries, default_worker_command
+from .job_claims import claim_job_fenced, ensure_lease_columns, renew_lease, release_lease
+logger=logging.getLogger('tnmaa.api')
 from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -41,6 +45,9 @@ def init_db():
  with conn() as c:
   # Legacy analysis storage is intentionally retained without alteration.
   c.execute('CREATE TABLE IF NOT EXISTS analyses (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, file_name TEXT NOT NULL, result_json TEXT NOT NULL)')
+  c.execute("""CREATE TABLE IF NOT EXISTS analysis_jobs (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, file_name TEXT NOT NULL, source_path TEXT NOT NULL, source_sha256 TEXT NOT NULL, checkpoint_path TEXT NOT NULL, advanced INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL CHECK(status IN ('queued','running','retryable','completed','failed')), attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', result_analysis_id INTEGER)""")
+  c.execute('CREATE INDEX IF NOT EXISTS idx_analysis_jobs_status ON analysis_jobs(status,created_at)')
+  ensure_lease_columns(DB)
   c.execute("""CREATE TABLE IF NOT EXISTS source_separation_jobs (
     id TEXT PRIMARY KEY, created_at TEXT NOT NULL, source_file_name TEXT NOT NULL,
     source_sha256 TEXT NOT NULL, model_name TEXT NOT NULL, status TEXT NOT NULL
@@ -141,6 +148,118 @@ def store_result(result):
 
 @app.get('/api/health')
 def health(): return {'status':'ok','app':app.title,'version':app.version,'architecture':'hybrid-ready modular core','modules':['v0.2 core metrics','key/chroma/tonnetz','rhythm/onsets/tempogram','spectral contrast/MFCC','structure novelty candidates','reference comparison','CENS tonal sequence DTW','beat-phase rhythm descriptors','isolated-vocal pYIN contour','Excel export','research project management','analysis sessions','benchmark dataset manager','academic PDF reports','long-format CSV export','research metadata workbook','descriptive statistics','Pearson and Spearman correlations','PCA exploratory analysis','hierarchical clustering','24-division quarter-tone pitch-class profiling','exploratory maqam template ranking','isolated-stem pYIN melodic contour','windowed modal-profile candidate shifts','pYIN-derived melodic interval analysis','exploratory jins-shape candidates','transposition-invariant interval DTW melody comparison','exploratory major/minor chord-template ranking','windowed spectral timbre descriptors','inter-onset and beat-phase rhythm intelligence','rule-based ornamentation candidate screening','user-defined rhythmic grid profiling and reference-template comparison','human-labelled timbre segment dataset with auditable acoustic feature vectors and CSV export','instrument dataset readiness assessment','leakage-aware nearest-centroid baseline evaluation with recording-group holdout','annotation quality audit with human review workflow','repeated recording-group holdout validation using accepted labels only','exploratory comparison of nearest-centroid, k-nearest-neighbours and Gaussian naive Bayes baselines','separate human-reviewed external test collection','fixed external recording-level validation for baseline instrument classifiers','Tunisian and global music taxonomy','recording-level country tradition genre and provenance metadata','rights and license status tracking','training/external recording catalog and CSV export','pairwise inter-annotator agreement using Cohen kappa on matched segments','multi-instrument segment-presence labels with independent human review','exploratory multi-label one-vs-rest instrument baseline with source-recording-group holdout','optional local Demucs source separation with auditable stem hashes and download endpoints','comparative saved-stem dashboard with provenance and CSV export','reference benchmark dashboard with linked-track descriptive statistics and deviation profiles','academic benchmark PDF reports with coverage, descriptive statistics, experimental deviations and methodological notes','year-indexed musical evolution series with reference-only OLS trend slopes and separate experimental observations','transparent research-readiness checks for benchmark coverage, measurement coverage, metadata and rights documentation','YouTube Studio CSV snapshot ingestion and descriptive audio-performance associations','separate paid YouTube campaign daily imports with pre/during/post phase comparison','traffic-source-level paid vs non-paid performance comparison with explicit unknown-source handling','YouTube audience-retention curve ingestion and descriptive drop/rise analysis with researcher-labelled music sections','temporal alignment of researcher-labelled song sections and optional section-level acoustic descriptors with audience-retention curves']}
+
+
+def _youtube_video_id(value: str) -> str:
+    from urllib.parse import urlparse,parse_qs
+    try: parsed=urlparse(value.strip())
+    except Exception: raise HTTPException(400,"Invalid YouTube URL")
+    host=(parsed.hostname or "").lower()
+    if parsed.scheme!="https" or host not in {"youtube.com","www.youtube.com","m.youtube.com","youtu.be","music.youtube.com"}:
+        raise HTTPException(400,"Please provide a valid HTTPS YouTube URL")
+    if host=="youtu.be": video_id=parsed.path.strip("/").split("/")[0]
+    elif parsed.path=="/watch": video_id=parse_qs(parsed.query).get("v",[""])[0]
+    else:
+        parts=[x for x in parsed.path.split("/") if x]
+        video_id=parts[1] if len(parts)>=2 and parts[0] in {"embed","shorts","live"} else ""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}",video_id or ""): raise HTTPException(400,"Could not extract a valid YouTube video ID")
+    return video_id
+def _youtube_iso_duration_seconds(value):
+    if not value: return None
+    match=re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?",value)
+    if not match: return None
+    h,m,s=(int(x or 0) for x in match.groups())
+    return h*3600+m*60+s
+@app.post("/api/youtube/resolve")
+def resolve_youtube_video(payload: dict):
+    url=str(payload.get("url") or "").strip(); video_id=_youtube_video_id(url)
+    canonical="https://www.youtube.com/watch?v="+video_id
+    result={"video_id":video_id,"url":canonical,"title":"","artist":"","channel":"","published_at":"","year":None,"duration_seconds":None,"views":None,"thumbnail_url":"","metadata_source":"","missing_fields":[],"needs_manual_review":True}
+    api_key=os.environ.get("YOUTUBE_API_KEY","").strip()
+    if api_key:
+        endpoint="https://www.googleapis.com/youtube/v3/videos?"+urllib.parse.urlencode({"part":"snippet,contentDetails,statistics","id":video_id,"key":api_key})
+        try:
+            req=urllib.request.Request(endpoint,headers={"User-Agent":"TNMAA/1.5"})
+            with urllib.request.urlopen(req,timeout=8) as response: data=json.loads(response.read().decode("utf-8"))
+            items=data.get("items") or []
+            if items:
+                item=items[0]; sn=item.get("snippet",{}); stats=item.get("statistics",{}); details=item.get("contentDetails",{})
+                published=sn.get("publishedAt","")
+                result.update({"title":sn.get("title",""),"artist":sn.get("channelTitle",""),"channel":sn.get("channelTitle",""),"published_at":published,"year":int(published[:4]) if len(published)>=4 and published[:4].isdigit() else None,"duration_seconds":_youtube_iso_duration_seconds(details.get("duration")),"views":int(stats["viewCount"]) if str(stats.get("viewCount","")).isdigit() else None,"thumbnail_url":(sn.get("thumbnails",{}).get("high") or sn.get("thumbnails",{}).get("default") or {}).get("url",""),"metadata_source":"YouTube Data API"})
+        except Exception as exc: logger.warning("YouTube Data API lookup failed for %s: %s",video_id,exc)
+    if not result["title"]:
+        endpoint="https://www.youtube.com/oembed?"+urllib.parse.urlencode({"url":canonical,"format":"json"})
+        try:
+            req=urllib.request.Request(endpoint,headers={"User-Agent":"TNMAA/1.5"})
+            with urllib.request.urlopen(req,timeout=8) as response: data=json.loads(response.read().decode("utf-8"))
+            result.update({"title":data.get("title",""),"artist":data.get("author_name",""),"channel":data.get("author_name",""),"thumbnail_url":data.get("thumbnail_url",""),"metadata_source":"YouTube oEmbed"})
+        except Exception as exc: logger.warning("YouTube oEmbed lookup failed for %s: %s",video_id,exc)
+    result["missing_fields"]=[name for name in ("title","artist","year") if not result.get(name)]
+    result["needs_manual_review"]=bool(result["missing_fields"])
+    result["status"]="resolved" if result["title"] else "not_resolved"
+    result["message"]="تم استخراج بيانات الفيديو المتاحة. راجع اسم الفنان والسنة قبل اعتماد السجل." if result["title"] else "لم يتمكن YouTube من إرجاع بيانات هذا الفيديو؛ أدخل المعلومات الناقصة يدوياً وتأكد من أن الفيديو متاح للعامة."
+    return result
+
+
+# Background audio analysis: one isolated worker at a time, with SQLite leases.
+_JOB_TASKS=set()
+_ANALYSIS_WORKER_SEMAPHORE=asyncio.Semaphore(1)
+async def _run_analysis_job(job_id: str):
+    async with _ANALYSIS_WORKER_SEMAPHORE:
+        owner=f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
+        token=claim_job_fenced(DB,job_id,owner,lease_seconds=60)
+        if token is None: return
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(20)
+                if not renew_lease(DB,job_id,owner,lease_seconds=60): return
+        heartbeat_task=asyncio.create_task(heartbeat())
+        async def on_attempt(n):
+            with conn() as c: c.execute("UPDATE analysis_jobs SET attempts=?,updated_at=? WHERE id=? AND status='running' AND worker_owner=?",(n,datetime.now(timezone.utc).isoformat(),job_id,owner))
+        try:
+            command=default_worker_command("backend.analysis_job_worker",job_id,"--fencing-token",str(token))
+            await run_worker_with_retries(command,cwd=ROOT,max_restarts=1,timeout_seconds=3600,on_attempt=on_attempt)
+        except Exception as exc:
+            logger.exception("TNMAA background analysis job failed: %s",job_id)
+            with conn() as c:
+                c.execute("UPDATE analysis_jobs SET status='failed',last_error=?,updated_at=?,worker_owner='',worker_lease_until='' WHERE id=? AND worker_owner=? AND fencing_token=?",(str(exc)[:2000],datetime.now(timezone.utc).isoformat(),job_id,owner,token))
+        finally:
+            heartbeat_task.cancel()
+            release_lease(DB,job_id,owner)
+def _schedule_analysis_job(job_id: str):
+    task=asyncio.create_task(_run_analysis_job(job_id))
+    _JOB_TASKS.add(task); task.add_done_callback(_JOB_TASKS.discard)
+@app.on_event("startup")
+async def recover_interrupted_analysis_jobs():
+    with conn() as c:
+        rows=c.execute("SELECT id FROM analysis_jobs WHERE status IN ('queued','retryable') OR (status='running' AND (worker_lease_until='' OR worker_lease_until<=?)) ORDER BY created_at",(datetime.now(timezone.utc).isoformat(),)).fetchall()
+    for row in rows: _schedule_analysis_job(row["id"])
+@app.post("/api/analyze/jobs")
+async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(True)):
+    suffix=Path(file.filename or "").suffix.lower()
+    if suffix not in ALLOWED: raise HTTPException(400,"Supported formats: MP3, WAV, FLAC, OGG, M4A")
+    job_id=uuid.uuid4().hex; job_dir=DATA_DIR/"analysis_jobs"/job_id
+    job_dir.mkdir(parents=True,exist_ok=False)
+    source=job_dir/("source"+suffix); digest=hashlib.sha256()
+    try:
+        with source.open("wb") as out:
+            while True:
+                chunk=await file.read(1024*1024)
+                if not chunk: break
+                digest.update(chunk); out.write(chunk)
+            out.flush(); os.fsync(out.fileno())
+        now=datetime.now(timezone.utc).isoformat()
+        with conn() as c:
+            c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),digest.hexdigest(),str(job_dir/"checkpoint.json"),int(advanced)))
+        _schedule_analysis_job(job_id)
+        return {"job_id":job_id,"status":"queued","message":"Analysis accepted; poll the job endpoint for status."}
+    except Exception:
+        shutil.rmtree(job_dir,ignore_errors=True); raise
+@app.get("/api/analyze/jobs/{job_id}")
+def get_analysis_job(job_id: str):
+    with conn() as c: row=c.execute("SELECT id,created_at,updated_at,file_name,source_sha256,status,attempts,last_error,result_analysis_id FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
+    if not row: raise HTTPException(404,"Analysis job not found")
+    return dict(row)
 
 @app.post('/api/analyze')
 async def analyze(file:UploadFile=File(...),advanced:bool=True):

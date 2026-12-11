@@ -1,4 +1,8 @@
 const T={en:{title:'Understand your sound.',subtitle:'Analyze, compare and document music with reproducible audio measurements.',newAnalysis:'New audio analysis',formats:'Import MP3, WAV, FLAC, OGG or M4A · up to 12 files',choose:'Choose audio files',analyze:'Analyze selected files',working:'Analyzing files…',done:'Analysis complete.',failed:'Analysis failed: ',compare:'Reference / Experimental comparison',compareSub:'Compare Barrani with up to five reference tracks in one visual dashboard.',compareBtn:'Build comparison dashboard',referenceLabel:'Reference tracks (select one or more)',experimentalLabel:'Experimental track',library:'Analysis library',librarySub:'Previously analyzed audio files',results:'Analysis results',modules:'Analysis modules',none:'No files selected'},fr:{title:'Comprenez votre son.',subtitle:'Analysez, comparez et documentez la musique avec des mesures reproductibles.',newAnalysis:'Nouvelle analyse audio',formats:'Importer MP3, WAV, FLAC, OGG ou M4A · 12 fichiers maximum',choose:'Choisir des fichiers audio',analyze:'Analyser les fichiers',working:'Analyse en cours…',done:'Analyse terminée.',failed:'Échec : ',compare:'Comparaison référence / expérimental',compareSub:'Comparez Barrani avec jusqu’à cinq morceaux de référence dans un tableau de bord visuel.',compareBtn:'Créer le tableau comparatif',referenceLabel:'Morceaux de référence (sélection multiple)',experimentalLabel:'Morceau expérimental',library:'Bibliothèque d’analyses',librarySub:'Fichiers déjà analysés',results:'Résultats',modules:'Modules d’analyse',none:'Aucun fichier sélectionné'},ar:{title:'افهم صوتك.',subtitle:'حلّل الموسيقى وقارنها ووثّق نتائجك بقياسات صوتية قابلة للتكرار.',newAnalysis:'تحليل صوتي جديد',formats:'استيراد MP3 أو WAV أو FLAC أو OGG أو M4A · حتى 12 ملفاً',choose:'اختر ملفات صوتية',analyze:'حلّل الملفات المختارة',working:'جارٍ تحليل الملفات…',done:'اكتمل التحليل.',failed:'فشل التحليل: ',compare:'مقارنة المرجع بالعمل التجريبي',compareSub:'قارن «برّاني» بما يصل إلى خمسة أعمال مرجعية في لوحة مرئية واحدة.',compareBtn:'إنشاء لوحة المقارنة',referenceLabel:'الأعمال المرجعية (اختيار متعدد)',experimentalLabel:'العمل التجريبي',library:'مكتبة التحاليل',librarySub:'الملفات التي سبق تحليلها',results:'نتائج التحليل',modules:'وحدات التحليل',none:'لم يتم اختيار ملفات'}};
+Object.assign(T.en,{youtubeUrlLabel:'YouTube song link (optional)',resolveYoutube:'Fetch song details',youtubeUrlHelp:'Fetches public metadata (title, channel and year when available). For audio measurements, upload the audio file above; the link does not download audio.'});
+Object.assign(T.fr,{youtubeUrlLabel:'Lien YouTube du morceau (facultatif)',resolveYoutube:'Extraire les informations du morceau',youtubeUrlHelp:'Récupère les métadonnées publiques (titre, chaîne et année si disponibles). Pour mesurer le son, téléversez le fichier audio ci-dessus ; le lien ne télécharge pas le son.'});
+Object.assign(T.ar,{youtubeUrlLabel:'رابط الأغنية على YouTube (اختياري)',resolveYoutube:'استخراج بيانات الأغنية',youtubeUrlHelp:'يستخرج الرابط البيانات العامة المتاحة مثل العنوان والقناة والسنة عند توفرها. لتحليل الصوت وقياساته، ارفع الملف الصوتي أعلاه؛ الرابط لا ينزّل الصوت.'});
+
 const $=id=>document.getElementById(id),lang=$('language'),input=$('audioFiles'),btn=$('analyzeBtn');let selected=[];
 
 Object.assign(T.en,{projectsTitle:'Research project management',projectsSub:'Create projects, organize analyses and preserve research sessions.',projectName:'Project name',projectDescription:'Project description',createProject:'Create project',selectProject:'Active project',attachAnalyses:'Add analyses to project',multiSelectHint:'Use Ctrl or Shift to select multiple analyses.',attachSelected:'Add selected analyses',sessionTitle:'Save a research analysis session',sessionName:'Session title',sessionPurpose:'Session purpose',sessionNotes:'Methodological notes',saveSession:'Save session',projectContents:'Project contents',savedSessions:'Saved sessions',benchmarkTitle:'Reference benchmark 2020–2025',benchmarkSub:'Link real analyses after importing and analyzing audio; no measurements are fabricated.',noProject:'Create or select a project to begin.',noAnalyses:'No analyses saved yet.',linked:'Linked',notLinked:'Not linked',reference:'Reference',experimental:'Experimental',created:'Project created.',sessionSaved:'Analysis session saved.',analysesAdded:'Analyses added to project.',error:'Error: ',chooseProject:'Select a project first',trackLink:'Link analysis',sessionCount:'sessions',analysisCount:'analyses',runReferenceBenchmark:'Build reference benchmark report',downloadBenchmarkPdf:'Download benchmark PDF',linkedCount:'linked tracks',unlinkedCount:'unlinked tracks'});
@@ -28,7 +32,24 @@ let analysisCache=[],projectCache=[];
 async function refresh(){let r=await fetch('/api/analyses'),items=await r.json();analysisCache=items;$('history').innerHTML='';for(let x of items){let d=document.createElement('div');d.className='history-row';let a=document.createElement('span');a.textContent=`#${x.id} · ${x.file_name}`;let b=document.createElement('button');b.textContent=lang.value==='ar'?'فتح':lang.value==='fr'?'Ouvrir':'Open';b.onclick=()=>openAnalysis(x.id);d.append(a,b);$('history').append(d)}let ref=$('referenceSelect'),exp=$('experimentalSelect');ref.innerHTML='';exp.innerHTML='<option value="">'+(lang.value==='ar'?'اختر العمل التجريبي…':'Select experimental…')+'</option>';const isBarrani=x=>/barrani|برّاني|براني/i.test(x.file_name||'');items.forEach(x=>{let o=document.createElement('option');o.value=x.id;o.textContent=`#${x.id} · ${x.file_name}`;if(!isBarrani(x))ref.append(o);let e=document.createElement('option');e.value=x.id;e.textContent=`#${x.id} · ${x.file_name}`;exp.append(e)});let barrani=items.find(isBarrani);if(barrani){exp.value=String(barrani.id);[...ref.options].forEach(o=>o.selected=true)}updateCompare();loadTimeline(items);await loadProjectWorkspace();await loadBenchmarks()}
 
 function msg(key){return T[lang.value][key]||key}
-async function apiJson(url,options={}){const r=await fetch(url,{...options,headers:{'Content-Type':'application/json',...(options.headers||{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw new Error(typeof d.detail==='string'?d.detail:JSON.stringify(d.detail||d));return d}
+async function readApiJson(response){
+ const raw=await response.text();
+ if(!raw.trim()){
+  if(response.ok)return {};
+  throw new Error('الخادم لم يُرجع بيانات (HTTP '+response.status+'). قد تكون خدمة التحليل توقفت قبل إكمال الطلب. جرّب ملفاً واحداً أولاً، وإذا تكرر الخطأ افحص سجلّات Render.');
+ }
+ let data;try{data=JSON.parse(raw)}catch{
+  const message=raw.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,160);
+  throw new Error('استجابة الخادم ليست JSON صالحاً (HTTP '+response.status+')'+(message?': '+message:'')+'. قد تكون الخدمة أعيد تشغيلها أثناء التحليل.');
+ }
+ if(!response.ok)throw new Error(typeof data.detail==='string'?data.detail:'HTTP '+response.status);
+ return data;
+}
+async function apiJson(url,options={}){
+ const headers={...(options.headers||{})};
+ if(options.body!==undefined && !(options.body instanceof FormData) && !headers['Content-Type'])headers['Content-Type']='application/json';
+ return readApiJson(await fetch(url,{...options,headers}));
+}
 function selectedAnalysisIds(){return [...$('projectAnalysisSelect').selectedOptions].map(o=>Number(o.value)).filter(Number.isFinite)}
 async function loadProjectWorkspace(){try{projectCache=await apiJson('/api/projects');const sel=$('projectSelect'),current=sel.value;sel.innerHTML='<option value="">'+msg('noProject')+'</option>';projectCache.forEach(p=>{const o=document.createElement('option');o.value=p.id;o.textContent=`${p.name} · ${p.analysis_count} ${msg('analysisCount')} · ${p.session_count} ${msg('sessionCount')}`;sel.append(o)});if(projectCache.some(p=>String(p.id)===current))sel.value=current;else if(projectCache.length)sel.value=String(projectCache[0].id);const a=$('projectAnalysisSelect');a.innerHTML='';analysisCache.forEach(x=>{const o=document.createElement('option');o.value=x.id;o.textContent=`#${x.id} · ${x.file_name}`;a.append(o)});$('attachAnalysesBtn').disabled=!sel.value||!analysisCache.length;$('saveSessionBtn').disabled=!sel.value;$('runStatisticsBtn').disabled=!sel.value;await renderSelectedProject()}catch(e){$('projectStatus').textContent=msg('error')+e.message}}
 async function renderSelectedProject(){const id=$('projectSelect').value;const pdf=$('projectPdfLink'),csv=$('projectCsvLink');if(pdf){pdf.href=id?`/api/reports/project/${id}.pdf?lang=${lang.value}`:'#';pdf.setAttribute('aria-disabled',id?'false':'true')}if(csv){csv.href=id?`/api/export.csv?project_id=${id}`:'#';csv.setAttribute('aria-disabled',id?'false':'true')}if(!id){$('projectContents').textContent=msg('noProject');$('savedSessions').textContent='—';return}try{const d=await apiJson(`/api/projects/${id}`);$('projectContents').innerHTML='';if(!d.analyses.length)$('projectContents').textContent=msg('noAnalyses');d.analyses.forEach(x=>{const row=document.createElement('div');row.className='history-row';const span=document.createElement('span');span.textContent=`#${x.id} · ${x.file_name}`;const remove=document.createElement('button');remove.className='secondary-btn';remove.textContent='×';remove.title='Remove from project';remove.onclick=async()=>{try{await apiJson(`/api/projects/${id}/analyses/${x.id}`,{method:'DELETE'});await loadProjectWorkspace()}catch(e){$('projectStatus').textContent=msg('error')+e.message}};row.append(span,remove);$('projectContents').append(row)});$('savedSessions').innerHTML='';if(!d.sessions.length)$('savedSessions').textContent='—';d.sessions.forEach(x=>{const row=document.createElement('div');row.className='history-row';const span=document.createElement('span');span.textContent=`${x.title} · ${x.analysis_ids.length} ${msg('analysisCount')}`;const open=document.createElement('button');open.textContent=lang.value==='ar'?'عرض':lang.value==='fr'?'Voir':'View';open.onclick=async()=>{const session=await apiJson(`/api/sessions/${x.id}`);alert(`${session.title}\n${session.purpose}\n\n${session.notes}\n\n${session.analyses.map(a=>`#${a.id} · ${a.file_name}`).join('\n')}`)};row.append(span,open);$('savedSessions').append(row)})}catch(e){$('projectStatus').textContent=msg('error')+e.message}}
@@ -132,7 +153,42 @@ function renderTimeline(){const key=$('timelineMetric')?.value||'bpm',def=timeli
 }
 $('timelineMetric').onchange=renderTimeline;
 async function loadTimeline(items){const details=await Promise.all(items.map(async x=>{try{const r=await fetch(`/api/analyses/${x.id}`);return r.ok?await r.json():null}catch{return null}}));timelineDetails=details.filter(Boolean);renderTimeline()}
-btn.onclick=async()=>{btn.disabled=true;$('status').textContent=T[lang.value].working;try{let f=new FormData();selected.forEach(x=>f.append('files',x));let r=await fetch('/api/analyze-batch',{method:'POST',body:f});let d=await r.json();if(!r.ok)throw Error(d.detail||'Server error');$('status').textContent=`${T[lang.value].done} ${d.count} file(s).`;await refresh();if(d.results[0])showResult(d.results[0])}catch(e){$('status').textContent=T[lang.value].failed+e.message}finally{btn.disabled=false}};
+async function analyzeUploadedFile(file,index,total){
+ const form=new FormData();form.append('file',file,file.name);form.append('advanced','true');
+ const accepted=await readApiJson(await fetch('/api/analyze/jobs',{method:'POST',body:form}));
+ if(!accepted.job_id)throw new Error('لم يُرجع الخادم رقم مهمة التحليل.');
+ const deadline=Date.now()+60*60*1000;
+ while(Date.now()<deadline){
+  const job=await readApiJson(await fetch('/api/analyze/jobs/'+encodeURIComponent(accepted.job_id)));
+  if(!job.status)throw new Error('لم تُرجع خدمة المهام حالة صالحة.');
+  if(job.status==='completed'){
+   if(!job.result_analysis_id)throw new Error('اكتملت المهمة دون رقم التحليل المحفوظ.');
+   return await apiJson('/api/analyses/'+job.result_analysis_id);
+  }
+  if(job.status==='failed')throw new Error(String(job.last_error||'فشل العامل في تحليل الملف.').slice(0,500));
+  $('status').textContent=lang.value==='ar'?('جارٍ تحليل الملف '+index+'/'+total+': '+file.name+' · '+job.status):('Analyzing file '+index+'/'+total+': '+file.name+' · '+job.status);
+  await new Promise(resolve=>setTimeout(resolve,1500));
+ }
+ throw new Error('انتهت مهلة انتظار التحليل. افحص حالة المهمة قبل إعادة رفع الملف.');
+}
+btn.onclick=async()=>{
+ if(!selected.length)return;
+ btn.disabled=true;const completed=[],failed=[];
+ try{
+  for(let i=0;i<selected.length;i++){
+   const file=selected[i];
+   $('status').textContent=lang.value==='ar'?('جارٍ إرسال الملف '+(i+1)+'/'+selected.length+' إلى قائمة التحليل…'):('Submitting file '+(i+1)+'/'+selected.length+' to the analysis queue…');
+   try{completed.push(await analyzeUploadedFile(file,i+1,selected.length));}
+   catch(error){failed.push(file.name+': '+error.message);}
+  }
+  await refresh();
+  if(completed[0])showResult(completed[0]);
+  $('status').textContent=failed.length?
+   (lang.value==='ar'?('اكتمل تحليل '+completed.length+' من '+selected.length+'. تعذّر تحليل: '+failed.join(' | ')):(completed.length+'/'+selected.length+' completed. Failed: '+failed.join(' | '))):
+   (lang.value==='ar'?('اكتمل تحليل '+completed.length+' ملف/ملفات بنجاح.'): (completed.length+' file(s) analyzed successfully.'));
+ }catch(e){$('status').textContent=T[lang.value].failed+e.message;}
+ finally{btn.disabled=false;}
+};
 async function openAnalysis(id){let r=await fetch(`/api/analyses/${id}`),d=await r.json();showResult(d)}
 function svgBars(items,{unit='',maxValue=null,decimals=2}={}){
  const clean=items.filter(x=>typeof x.value==='number'&&Number.isFinite(x.value));
@@ -825,3 +881,24 @@ if($('runYoutubeStructureRetentionBtn'))$('runYoutubeStructureRetentionBtn').add
  const url=`/api/youtube-structure-retention/sections.csv?video_id=${encodeURIComponent(video)}&sample_type=${encodeURIComponent(sample)}`;$('youtubeMusicSectionsExport').href=url;$('youtubeMusicSectionsExport').setAttribute('aria-disabled','false');$('youtubeStructureRetentionStatus').textContent='اكتمل الربط الزمني الوصفي. افحص التغطية ومصدر القياسات قبل الاستشهاد.';
  }catch(e){box.textContent='تعذر التحليل: '+e.message;$('youtubeStructureRetentionStatus').textContent=e.message;}finally{btn.disabled=false;}
 });
+
+if($('resolveAudioYoutubeBtn')){
+ $('resolveAudioYoutubeBtn').addEventListener('click',async()=>{
+  const button=$('resolveAudioYoutubeBtn'),status=$('audioYoutubeStatus'),box=$('audioYoutubeMetadata'),url=$('audioYoutubeUrl').value.trim();
+  if(!url){status.textContent=lang.value==='ar'?'ألصق رابط YouTube أولاً.':'Paste a YouTube link first.';return;}
+  button.disabled=true;status.textContent=lang.value==='ar'?'جارٍ استخراج البيانات العامة…':'Fetching public video metadata…';box.innerHTML='';
+  try{
+   const data=await apiJson('/api/youtube/resolve',{method:'POST',body:JSON.stringify({url:url})});
+   $('audioYoutubeUrl').value=data.url||url;
+   const fields=[['العنوان / Title',data.title],['الفنان أو القناة / Artist or channel',data.artist||data.channel],['السنة / Year',data.year],['المدة / Duration',data.duration_seconds],['مصدر البيانات / Source',data.metadata_source]];
+   fields.forEach(([label,value])=>{const row=document.createElement('div');row.className='history-row';const a=document.createElement('b');a.textContent=label;const b=document.createElement('span');b.textContent=value===null||value===undefined||value===''?'—':String(value);row.append(a,b);box.append(row);});
+   if(data.thumbnail_url){const image=document.createElement('img');image.src=data.thumbnail_url;image.alt='YouTube thumbnail';image.loading='lazy';image.style.maxWidth='160px';image.style.borderRadius='8px';box.append(image);}
+   if($('stage28Title'))$('stage28Title').value=data.title||'';
+   if($('stage28Artist'))$('stage28Artist').value=data.artist||data.channel||'';
+   if($('stage28Year')&&data.year)$('stage28Year').value=data.year;
+   if($('stage28YoutubeUrl'))$('stage28YoutubeUrl').value=data.url||url;
+   status.textContent=data.needs_manual_review?'استُخرجت البيانات المتاحة؛ راجع السنة أو الحقول الناقصة يدوياً.':'اكتمل استخراج البيانات. راجع المعلومات قبل اعتمادها.';
+  }catch(error){status.textContent='تعذّر استخراج البيانات: '+error.message;}
+  finally{button.disabled=false;}
+ });
+}

@@ -97,3 +97,12 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 .youtube-ads-tools{border:1px solid var(--line);border-radius:13px;padding:15px;margin-top:15px;background:rgba(255,255,255,.018)}.youtube-ads-tools .dropzone{margin:12px 0}.phase-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0}.phase-grid label{display:grid;gap:5px;font-size:.9rem}.phase-grid input,.youtube-ads-tools select{min-width:0;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)}.youtube-ads-tools .history-row small{overflow-wrap:anywhere}
 
 .youtube-retention-tools{border:1px solid var(--line);border-radius:13px;padding:15px;margin-top:15px;background:rgba(255,255,255,.018)}.youtube-retention-tools .dropzone{margin:12px 0}.youtube-retention-tools .history-row small{overflow-wrap:anywhere}.youtube-retention-tools .table-wrap{margin:12px 0;overflow-x:auto}.youtube-retention-tools select{min-width:0;max-width:100%;padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)}
+
+/* YouTube metadata input immediately below the main audio upload picker */
+.audio-youtube-import{margin:0 0 16px;padding:15px;border:1px solid var(--line);border-radius:13px;background:rgba(255,255,255,.025)}
+.audio-youtube-import>label{display:block;margin-bottom:8px;color:var(--text);font-weight:700;font-size:13px}
+.audio-youtube-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center}
+.audio-youtube-row input{width:100%;min-width:0;padding:12px;border:1px solid var(--line);border-radius:9px;background:#0b1929;color:var(--text);font:inherit;direction:ltr;text-align:left}
+.audio-youtube-import .note,.audio-youtube-import .status{font-size:12px;line-height:1.65;color:var(--muted)}
+.audio-youtube-import .history-row{gap:10px}
+@media(max-width:650px){.audio-youtube-row{grid-template-columns:1fr}.audio-youtube-row button{width:100%}}
