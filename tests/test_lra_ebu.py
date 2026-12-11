@@ -1,8 +1,10 @@
 import numpy as np
 
+from backend import analyzer
 from backend.analyzer import (
     lra_from_short_term_loudness,
     short_term_loudness_ebu,
+    measure_loudness_metrics,
 )
 
 
@@ -42,3 +44,41 @@ def test_short_term_loudness_uses_3s_window_and_10hz_hop():
 def test_short_term_loudness_rejects_unsupported_channel_layout():
     with np.testing.assert_raises(ValueError):
         short_term_loudness_ebu(np.zeros((3, 40000)), 8000)
+
+
+
+def test_integrated_loudness_survives_lra_failure(monkeypatch):
+    class FakeMeter:
+        def __init__(self, sr):
+            self.sr = sr
+
+        def integrated_loudness(self, audio):
+            return -14.25
+
+    monkeypatch.setattr(analyzer.pyln, "Meter", FakeMeter)
+
+    def fail_lra(channels, sr):
+        raise RuntimeError("simulated LRA failure")
+
+    monkeypatch.setattr(analyzer, "loudness_range_ebu", fail_lra)
+    integrated, lra = measure_loudness_metrics(np.zeros((1, 8000)), 8000)
+
+    assert integrated == -14.25
+    assert lra is None
+
+
+def test_lra_survives_integrated_loudness_failure(monkeypatch):
+    class FakeMeter:
+        def __init__(self, sr):
+            pass
+
+        def integrated_loudness(self, audio):
+            raise RuntimeError("simulated integrated loudness failure")
+
+    monkeypatch.setattr(analyzer.pyln, "Meter", FakeMeter)
+    monkeypatch.setattr(analyzer, "loudness_range_ebu", lambda channels, sr: 5.5)
+
+    integrated, lra = measure_loudness_metrics(np.zeros((1, 8000)), 8000)
+
+    assert integrated is None
+    assert lra == 5.5
