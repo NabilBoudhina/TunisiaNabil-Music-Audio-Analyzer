@@ -1376,7 +1376,7 @@ def youtube_ad_campaign_daily_csv(campaign_id:str,request:Request=None):
 
 # --- V1.3.0 · Paid vs non-paid traffic-source impact research -----------------
 @app.post('/api/youtube-impact/import-traffic-csv')
-def import_youtube_traffic_source_csv(file:UploadFile=File(...)):
+def import_youtube_traffic_source_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a YouTube Studio traffic-source CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1384,17 +1384,32 @@ def import_youtube_traffic_source_csv(file:UploadFile=File(...)):
     try: rows=parse_traffic_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_traffic_source_daily
-              (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_traffic_source_daily
+              (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
               traffic_class=excluded.traffic_class,views=excluded.views,watch_time_hours=excluded.watch_time_hours,
               average_view_duration_seconds=excluded.average_view_duration_seconds,subscribers_gained=excluded.subscribers_gained,
               impressions=excluded.impressions,impressions_ctr_pct=excluded.impressions_ctr_pct,
-              source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now))
+              source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_traffic_source_daily.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now,owner))
+            else:
+                c.execute("""INSERT INTO youtube_traffic_source_daily
+                  (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
+                  traffic_class=excluded.traffic_class,views=excluded.views,watch_time_hours=excluded.watch_time_hours,
+                  average_view_duration_seconds=excluded.average_view_duration_seconds,subscribers_gained=excluded.subscribers_gained,
+                  impressions=excluded.impressions,impressions_ctr_pct=excluded.impressions_ctr_pct,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),'source_file_name':file.filename,
       'classification_counts':{k:sum(1 for x in rows if x['traffic_class']==k) for k in ('paid_advertising','organic_youtube','non_paid_other','unknown')},
@@ -1464,7 +1479,7 @@ def youtube_traffic_source_export(video_id:str):
 
 # --- V1.4.0 · Audience retention and viewer-behaviour curve research ---------
 @app.post('/api/youtube-retention/import-csv')
-def import_youtube_retention_csv(file:UploadFile=File(...)):
+def import_youtube_retention_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a researcher-prepared audience-retention CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1472,15 +1487,28 @@ def import_youtube_retention_csv(file:UploadFile=File(...)):
     try: rows=parse_retention_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_retention_points
-              (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_retention_points
+              (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
               retention_pct=excluded.retention_pct,relative_retention_pct=excluded.relative_retention_pct,
-              segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now))
+              segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_retention_points.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now,owner))
+            else:
+                c.execute("""INSERT INTO youtube_retention_points
+                  (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
+                  retention_pct=excluded.retention_pct,relative_retention_pct=excluded.relative_retention_pct,
+                  segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),
       'sample_types':sorted({x.get('sample_type') or '' for x in rows}),
@@ -1527,7 +1555,7 @@ def youtube_retention_points_csv(video_id:str,sample_type:str=''):
 
 # --- V1.5.0 · Musical structure × audience-retention alignment --------------
 @app.post('/api/youtube-structure-retention/import-csv')
-def import_youtube_music_sections_csv(file:UploadFile=File(...)):
+def import_youtube_music_sections_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a researcher-prepared musical-sections CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1535,16 +1563,30 @@ def import_youtube_music_sections_csv(file:UploadFile=File(...)):
     try: rows=parse_music_sections_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_music_sections
-              (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_music_sections
+              (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
               section_label=excluded.section_label,end_seconds=excluded.end_seconds,mean_lufs=excluded.mean_lufs,
               rms_dbfs=excluded.rms_dbfs,spectral_centroid_hz=excluded.spectral_centroid_hz,tempo_bpm=excluded.tempo_bpm,
-              energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now))
+              energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_music_sections.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now,owner))
+            else:
+                c.execute("""INSERT INTO youtube_music_sections
+                  (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
+                  section_label=excluded.section_label,end_seconds=excluded.end_seconds,mean_lufs=excluded.mean_lufs,
+                  rms_dbfs=excluded.rms_dbfs,spectral_centroid_hz=excluded.spectral_centroid_hz,tempo_bpm=excluded.tempo_bpm,
+                  energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),
       'sample_types':sorted({x.get('sample_type') or '' for x in rows}),'source_file_name':file.filename,
