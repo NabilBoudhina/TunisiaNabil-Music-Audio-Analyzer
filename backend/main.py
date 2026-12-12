@@ -2045,9 +2045,19 @@ def review_timbre_annotation(annotation_id: int, status: str = Form(...), review
   else:
    exists=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
    if not exists: raise HTTPException(404,'Annotation not found')
-  c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?)
-               ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at''',
-            (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'timbre_annotation_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at,owner_user_id) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at
+                WHERE timbre_annotation_reviews.owner_user_id=excluded.owner_user_id''',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now(),owner))
+   if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'Review record is owned by another account.')
+  else:
+   c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?)
+                ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at''',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.post('/api/dataset/multi-instrument-labels')
