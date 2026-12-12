@@ -1600,15 +1600,25 @@ def _save_recording_metadata(c, digest, partition, metadata):
 def get_music_taxonomy(): return MUSIC_TAXONOMY
 
 @app.get('/api/dataset/recording-metadata')
-def list_recording_metadata(partition: str = ''):
+def list_recording_metadata(partition: str = '',request:Request=None):
     if partition and partition not in ('training','external_test'): raise HTTPException(400,'partition must be training or external_test')
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute('SELECT * FROM dataset_recording_metadata'+(' WHERE dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC',((partition,) if partition else ())).fetchall()
+        if owner:
+            query='SELECT * FROM dataset_recording_metadata WHERE owner_user_id=?'+(' AND dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC'
+            params=(owner,partition) if partition else (owner,)
+        else:
+            query='SELECT * FROM dataset_recording_metadata'+(' WHERE dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC'
+            params=(partition,) if partition else ()
+        rows=c.execute(query,params).fetchall()
     return [dict(r) for r in rows]
 
 @app.get('/api/dataset/recording-metadata.csv')
-def export_recording_metadata_csv():
-    with conn() as c: rows=c.execute('SELECT * FROM dataset_recording_metadata ORDER BY dataset_partition,country,genre,recording_title').fetchall()
+def export_recording_metadata_csv(request:Request=None):
+    owner=_request_owner(request)
+    with conn() as c:
+        if owner: rows=c.execute('SELECT * FROM dataset_recording_metadata WHERE owner_user_id=? ORDER BY dataset_partition,country,genre,recording_title',(owner,)).fetchall()
+        else: rows=c.execute('SELECT * FROM dataset_recording_metadata ORDER BY dataset_partition,country,genre,recording_title').fetchall()
     if not rows: raise HTTPException(404,'No recording provenance metadata is available yet')
     cols=['file_sha256','dataset_partition','recording_title','artist_or_performer','country','region','tradition','genre','subgenre','recording_year','source_reference','rights_status','license_name','notes','created_at','updated_at']
     buf=io.StringIO(newline=''); writer=csv.writer(buf); writer.writerow(cols)
@@ -1625,7 +1635,7 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
                                   annotator: str = Form(''), annotation_source: str = Form('human-listening'), notes: str = Form(''),
                                   recording_title: str = Form(''), artist_or_performer: str = Form(''), country: str = Form(''), region: str = Form(''),
                                   tradition: str = Form(''), genre: str = Form(''), subgenre: str = Form(''), recording_year: str = Form(''),
-                                  source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form('')):
+                                  source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form(''), request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  if instrument_family not in TIMBRE_FAMILIES: raise HTTPException(400,'Unknown instrument family label')
@@ -1636,11 +1646,17 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
    shutil.copyfileobj(file.file,tmp); temp=tmp.name
   digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
   features=extract_timbre_segment_features(temp,start_s,end_s)
+  owner=_request_owner(request)
   with conn() as c:
-   cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-    (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
+   if owner:
+    cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False),owner))
+   else:
+    cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
    annotation_id=cur.lastrowid
-   _save_recording_metadata(c,digest,'training',locals())
+   metadata=locals(); metadata['owner_user_id']=owner
+   _save_recording_metadata(c,digest,'training',metadata)
   return {'annotation_id':annotation_id,'file_name':file.filename or 'audio','file_sha256':digest,'start_s':start_s,'end_s':end_s,'instrument_family':instrument_family,'instrument_label':instrument_label,'features':features,
           'notice':'Features are stored with your human-supplied label. TNMAA does not infer or verify instrument identity.'}
  except HTTPException: raise
@@ -1650,18 +1666,29 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/dataset/timbre-annotations')
-def list_timbre_annotations():
+def list_timbre_annotations(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+  if owner:
+   rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+                    COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
+                    FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id DESC''',(owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
                     COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
                     FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id DESC''').fetchall()
  return [dict(r) for r in rows]
 
 @app.get('/api/dataset/annotation-quality')
-def timbre_annotation_quality():
+def timbre_annotation_quality(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations ORDER BY id').fetchall()]
-  reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews').fetchall()]
+  if owner:
+   rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+   reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews WHERE owner_user_id=?',(owner,)).fetchall()]
+  else:
+   rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+   reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews').fetchall()]
  return annotation_quality_report(rows,reviews)
 
 @app.get('/api/dataset/annotator-agreement')
