@@ -1189,14 +1189,23 @@ def list_youtube_videos(request:Request):
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube/benchmarks/{set_id}/report')
-def youtube_benchmark_report(set_id:int):
+def youtube_benchmark_report(set_id:int,request:Request):
     audio=_benchmark_report(set_id)
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT v.video_id,v.video_title,v.benchmark_track_id,s.* FROM youtube_videos v
+        query="""SELECT v.video_id,v.video_title,v.benchmark_track_id,s.* FROM youtube_videos v
           JOIN youtube_metric_snapshots s ON s.video_id=v.video_id
           JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id
-          WHERE bt.benchmark_set_id=? AND s.snapshot_date=(SELECT MAX(s2.snapshot_date) FROM youtube_metric_snapshots s2 WHERE s2.video_id=v.video_id)
-          ORDER BY bt.year""",(set_id,)).fetchall()
+          WHERE bt.benchmark_set_id=? AND s.snapshot_date=(SELECT MAX(s2.snapshot_date) FROM youtube_metric_snapshots s2 WHERE s2.video_id=v.video_id)"""
+        args=[set_id]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_videos'); require_owner_column(c,'youtube_metric_snapshots')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND v.owner_user_id=? AND s.owner_user_id=?'; args.extend([owner,owner])
+        query+=' ORDER BY bt.year'
+        rows=c.execute(query,args).fetchall()
     snapshots={int(x['benchmark_track_id']):dict(x) for x in rows}
     tracks=[]; pairs=[]
     for track in audio['tracks']:
