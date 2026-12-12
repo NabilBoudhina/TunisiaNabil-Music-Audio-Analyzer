@@ -64,9 +64,8 @@ def short_term_loudness_ebu(channels, sr):
     if audio.shape[1] < window:
         return np.asarray([], dtype=np.float64)
 
-    meter = pyln.Meter(sr)
     weighted = audio.T.copy()
-    for filter_stage in meter._filters.values():
+    for filter_stage in _k_weighting_filters(sr):
         for ch in range(weighted.shape[1]):
             weighted[:, ch] = filter_stage.apply_filter(weighted[:, ch])
 
