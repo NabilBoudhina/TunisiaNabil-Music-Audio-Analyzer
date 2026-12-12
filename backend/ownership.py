@@ -29,6 +29,28 @@ OWNED_RESOURCE_TABLES = {
 }
 
 
+class OwnershipSchemaUnavailable(RuntimeError):
+    """Ownership columns are not installed; private access must fail closed."""
+
+
+def require_owner_column(connection: sqlite3.Connection, table: str) -> None:
+    """Require the ownership column before any owner-scoped query is attempted.
+
+    The table name is validated against the same fixed allowlist used by the
+    query helpers. This deliberately does not create or migrate schema.
+    """
+    if table not in OWNED_RESOURCE_TABLES:
+        raise ValueError("Unsupported owned resource table")
+    columns = {
+        row[1]
+        for row in connection.execute(f'PRAGMA table_info("{table}")')
+    }
+    if "owner_user_id" not in columns:
+        raise OwnershipSchemaUnavailable(
+            f"Ownership schema unavailable for {table}; migration is required"
+        )
+
+
 def fetch_owned_record(
     connection: sqlite3.Connection,
     table: str,
