@@ -1450,14 +1450,21 @@ def statistics_analysis(payload:dict):
  except Exception as exc: raise HTTPException(500,f'Statistical analysis failed: {exc}')
 
 @app.get('/api/export.xlsx')
-def export_xlsx():
+def export_xlsx(request:Request=None):
  try:
   import pandas as pd
+  owner=_request_owner(request)
   with conn() as c:
-   rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
-   projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.id").fetchall()
-   sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.id").fetchall()
-   benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id LEFT JOIN analyses a ON a.id=bt.linked_analysis_id ORDER BY bt.year").fetchall()
+   if owner:
+    rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()
+    projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id AND s.owner_user_id=?) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id AND pa.owner_user_id=? WHERE p.owner_user_id=? GROUP BY p.id ORDER BY p.id",(owner,owner,owner)).fetchall()
+    sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.owner_user_id=? ORDER BY s.id",(owner,owner)).fetchall()
+    benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id AND bs.owner_user_id=? LEFT JOIN analyses a ON a.id=bt.linked_analysis_id AND a.owner_user_id=? WHERE bt.owner_user_id=? ORDER BY bt.year",(owner,owner,owner)).fetchall()
+   else:
+    rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
+    projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.id").fetchall()
+    sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.id").fetchall()
+    benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id LEFT JOIN analyses a ON a.id=bt.linked_analysis_id ORDER BY bt.year").fetchall()
   if not rows and not projects: raise HTTPException(404,'No research data to export yet')
   flat=[]; bands=[]; advanced=[]
   for row in rows:
@@ -1489,9 +1496,11 @@ def export_xlsx():
  except Exception as exc: raise HTTPException(500,str(exc))
 
 @app.get('/api/reports/analysis/{analysis_id}.pdf')
-def analysis_pdf_report(analysis_id:int,lang:str='en'):
+def analysis_pdf_report(analysis_id:int,lang:str='en',request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+  if owner: row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else: row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
  if not row: raise HTTPException(404,'Analysis not found')
  result=json.loads(row['result_json']); result.update({'analysis_id':row['id'],'created_at':row['created_at']})
  try:
@@ -1501,12 +1510,18 @@ def analysis_pdf_report(analysis_id:int,lang:str='en'):
  except Exception as exc: raise HTTPException(500,f'PDF report generation failed: {exc}')
 
 @app.get('/api/reports/project/{project_id}.pdf')
-def project_pdf_report(project_id:int,lang:str='en'):
+def project_pdf_report(project_id:int,lang:str='en',request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+  if owner:
+   project=c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.created_at,a.id',(owner,project_id,owner)).fetchall()
+   sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? AND owner_user_id=? ORDER BY created_at',(project_id,owner)).fetchall()
+  else:
+   project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.created_at,a.id',(project_id,)).fetchall()
+   sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at',(project_id,)).fetchall()
   if not project: raise HTTPException(404,'Project not found')
-  rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.created_at,a.id',(project_id,)).fetchall()
-  sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at',(project_id,)).fetchall()
   linked_ids=[r['id'] for r in rows]
   benchmarks=[]
   if linked_ids:
@@ -1521,14 +1536,20 @@ def project_pdf_report(project_id:int,lang:str='en'):
  except Exception as exc: raise HTTPException(500,f'PDF report generation failed: {exc}')
 
 @app.get('/api/export.csv')
-def export_csv(project_id:int|None=None):
+def export_csv(project_id:int|None=None,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
   if project_id is None:
-   rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall(); project_name='All_Analyses'
+   if owner: rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()
+   else: rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
+   project_name='All_Analyses'
   else:
-   project=c.execute('SELECT name FROM projects WHERE id=?',(project_id,)).fetchone()
+   if owner: project=c.execute('SELECT name FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   else: project=c.execute('SELECT name FROM projects WHERE id=?',(project_id,)).fetchone()
    if not project: raise HTTPException(404,'Project not found')
-   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall(); project_name=f'Project_{project_id}'
+   if owner: rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.id',(owner,project_id,owner)).fetchall()
+   else: rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
+   project_name=f'Project_{project_id}'
  if not rows: raise HTTPException(404,'No analyses available for CSV export')
  buf=io.StringIO(newline='')
  writer=csv.writer(buf)
