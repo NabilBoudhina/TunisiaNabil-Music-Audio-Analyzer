@@ -84,7 +84,10 @@ def conn():
  # Resolve DB at call time so tests and runtime overrides remain effective.
  return SQLiteDatabase(DB).connect()
 
-def _request_owner(request: Request) -> str | None:
+def _request_owner(request: Request | None) -> str | None:
+ # Direct-call compatibility for unit tests and internal helpers.
+ if request is None:
+  return None
  # Legacy single-workspace mode remains available until auth rollout is enabled.
  user = getattr(request.state, "user", None)
  if not isinstance(user, dict):
