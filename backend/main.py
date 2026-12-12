@@ -1934,7 +1934,7 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
                                           annotator: str = Form(''), annotation_source: str = Form('human-listening'),
                                           notes: str = Form(''), recording_title: str = Form(''), artist_or_performer: str = Form(''), country: str = Form(''), region: str = Form(''),
                                           tradition: str = Form(''), genre: str = Form(''), subgenre: str = Form(''), recording_year: str = Form(''),
-                                          source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form('')):
+                                          source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form(''), request: Request = None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  if instrument_family not in TIMBRE_FAMILIES: raise HTTPException(400,'Unknown instrument family label')
@@ -1948,9 +1948,17 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
   if training_match:
    raise HTTPException(409,'This exact source file exists in the training dataset. External test recordings must be independent.')
   features=extract_timbre_segment_features(temp,start_s,end_s)
+  owner=_request_owner(request)
   with conn() as c:
-   cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-    (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'external_test_annotations')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False),owner))
+   else:
+    cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
    annotation_id=cur.lastrowid
    _save_recording_metadata(c,digest,'external_test',locals())
   return {'annotation_id':annotation_id,'file_name':file.filename or 'audio','file_sha256':digest,
