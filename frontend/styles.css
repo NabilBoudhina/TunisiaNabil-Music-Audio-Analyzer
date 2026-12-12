@@ -126,3 +126,17 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 .auth-button:disabled{opacity:.55;cursor:wait}
 #authStatus{font-size:12px;color:var(--muted);max-width:180px;overflow-wrap:anywhere}
 @media(max-width:560px){header{height:auto;min-height:72px;gap:10px;padding:10px 4vw}.account-controls{justify-content:flex-end}.auth-button{font-size:12px;padding:8px}}
+
+
+/* V1.6.1 · Music-first guided workflow */
+.workflow-guide{margin:18px 0 22px;padding:18px;border:1px solid #2c4965;border-radius:15px;background:linear-gradient(145deg,#13263b,#0e1b2d)}
+.workflow-guide-title{display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin-bottom:14px}
+.workflow-guide-title b{font-size:17px}.workflow-guide-title span,.workflow-note{color:var(--muted);font-size:12px}
+.workflow-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.workflow-steps li{min-width:0;padding:12px 10px;border:1px solid var(--line);border-radius:11px;background:#0d192a;display:flex;flex-direction:column;gap:5px}
+.workflow-steps li.current{border-color:#4d9eb2;background:#10283a}
+.workflow-steps li>b{color:var(--accent);font-size:11px;letter-spacing:.08em}
+.workflow-steps li>span{font-weight:700;font-size:13px}
+.workflow-steps li>small{color:var(--muted);font-size:10px;line-height:1.5}
+.workflow-note{margin:13px 0 0;line-height:1.8}
+@media(max-width:720px){.workflow-guide-title{display:block}.workflow-guide-title span{display:block;margin-top:3px}.workflow-steps{grid-template-columns:1fr 1fr}.workflow-steps li:first-child{grid-column:1/-1}}
