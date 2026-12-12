@@ -60,7 +60,7 @@ def test_worker_refuses_owned_result_when_analysis_owner_column_missing(tmp_path
             "UPDATE analysis_jobs SET owner_user_id='user-2' WHERE id='job-2'"
         )
     with pytest.raises(RuntimeError, match="ownership schema unavailable"):
-        worker.finalize("job-2", "song.mp3", {"ok": True}, 3)
+        worker.finalize("job-2", "song.mp3", {"ok": True}, 3, "user-2")
     with sqlite3.connect(database) as connection:
         count = connection.execute("SELECT COUNT(*) FROM analyses").fetchone()[0]
     assert count == 0
