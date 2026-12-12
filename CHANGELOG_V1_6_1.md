@@ -17,3 +17,10 @@
 
 ## Limitations
 The protocol does not claim that FFmpeg validates spectral, stereo, rhythm, melody, maqam, harmony or arrangement analyses. Those require separate reference data and domain-specific validation.
+
+
+## Batch upload capacity alignment
+- The batch upload API and browser selection limit are aligned at 28 audio files per selection.
+- Per-file upload limit remains 20 MiB and the combined API batch limit remains 120 MiB.
+- The browser checks count and size limits before starting the sequential analysis queue.
+- Processing remains sequential in the browser and serialized for memory-intensive analysis; the change does not increase concurrent audio-analysis jobs.
