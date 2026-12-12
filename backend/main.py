@@ -50,6 +50,15 @@ MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
 SOURCE_SEPARATION_SEMAPHORE = asyncio.Semaphore(1)
 
 
+def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Hash a file incrementally so large audio stems are not loaded into RAM."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for chunk in iter(lambda: source.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _uploaded_size(upload: UploadFile) -> int:
     """Return the buffered upload size without changing its read position."""
     stream = upload.file
@@ -1992,7 +2001,7 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
+  digest=_sha256_file(Path(temp))
   features=extract_timbre_segment_features(temp,start_s,end_s)
   owner=_request_owner(request)
   with conn() as c:
@@ -2263,7 +2272,7 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
+  digest=_sha256_file(Path(temp))
   owner=_request_owner(request)
   with conn() as c:
    if owner:
@@ -2494,7 +2503,7 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
    for name,path in result['stems'].items():
     rel=path.relative_to(DATA_DIR).as_posix()
     stem_records[name]={'relative_path':rel,'size_bytes':path.stat().st_size,
-                        'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+                        'sha256':_sha256_file(path)}
    log='\\n'.join(x for x in (result.get('stdout_tail'),result.get('stderr_tail')) if x)
    note='Estimated source separation. Review each stem for bleed and artifacts before treating it as an annotation source.'
    owner=_request_owner(request)
@@ -2575,7 +2584,7 @@ def analyze_separated_stems(job_id: str,request:Request=None):
   base=(DATA_DIR/'source_separation'/'jobs'/job_id).resolve()
   if base not in path.parents or not path.is_file():
    raise HTTPException(404,f'Stem file missing or outside the job directory: {stem_name}')
-  digest=hashlib.sha256(path.read_bytes()).hexdigest()
+  digest=_sha256_file(path)
   if digest != meta.get('sha256'):
    raise HTTPException(409,f'Stem integrity check failed for {stem_name}')
   try:
