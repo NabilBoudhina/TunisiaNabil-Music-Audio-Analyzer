@@ -72,3 +72,16 @@ def test_upgrade_failure_rolls_back_schema_changes():
     assert db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone() is None
     columns = {r[1] for r in db.execute("PRAGMA table_info(analyses)")}
     assert "owner_user_id" not in columns
+
+
+def test_every_private_data_table_receives_owner_column():
+    from backend.migrations.v1_7_0_google_identity import OWNED_TABLES
+
+    db = sqlite3.connect(":memory:")
+    for table in OWNED_TABLES:
+        db.execute(f'CREATE TABLE "{table}" (id TEXT PRIMARY KEY)')
+    upgrade(db)
+    for table in OWNED_TABLES:
+        columns = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+        assert "owner_user_id" in columns, table
+        assert db.execute(f'SELECT owner_user_id FROM "{table}"').fetchall() == []
