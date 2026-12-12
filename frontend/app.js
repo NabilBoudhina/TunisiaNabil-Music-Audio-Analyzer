@@ -25,7 +25,24 @@ Object.assign(T.ar,{melodyResearchTitle:'تحليل الأجناس والمسا�
 
 
 
-function setLang(c){document.documentElement.lang=c;document.documentElement.dir=c==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(e=>e.textContent=T[c][e.dataset.i18n]||e.textContent)}lang.onchange=()=>{setLang(lang.value);loadProjectWorkspace();loadBenchmarks();if(typeof loadExternalTestAnnotations==='function'){loadExternalTestAnnotations();refreshExternalTestReadiness();loadExternalTestRuns()}};setLang('ar');
+
+const PLAN_T={
+ ar:{title:'خطط الاشتراك',subtitle:'أسعار مقترحة معروضة بوضوح؛ الاشتراك والدفع غير مفعّلين حالياً.',status:'قيد الإعداد · لا يوجد دفع',currency:'العملة',period:'دورية الاشتراك',monthly:'شهري',annual:'سنوي · دفع مقدّم',free:'مجانية',trialDuration:'7 أيام تجريبية',trial1:'3 تحاليل صوتية خلال الفترة التجريبية',trial2:'مؤشرات LUFS وRMS وTrue Peak وLRA',trial3:'مقارنة مرجعية واحدة وتقرير تجريبي',academic:'أكاديمية',student1:'30 تحليلاً في دورة الفوترة',student2:'مقارنة الأغاني وإعداد التقارير البحثية',student3:'تصدير PDF وCSV',student4:'التحقق من صفة الطالب مطلوب',pro:'للمحترفين',pro1:'120 تحليلاً في دورة الفوترة',pro2:'مقارنة دفعات من الأغاني بمرجع واحد',pro3:'تقارير تقنية متقدمة وسجل المشاريع',pro4:'تصدير النتائج والبيانات',unavailable:'قريباً',disclaimer:'تنبيه: الأسعار والحصص أعلاه نموذج معتمد للتخطيط فقط. الحصص لم تُفعّل تقنياً بعد، ولا توجد حالياً حسابات مدفوعة أو معالجة مدفوعات. لن يتم تحصيل أي مبلغ من هذه الصفحة.'},
+ fr:{title:'Abonnements',subtitle:'Tarifs proposés à titre indicatif ; abonnement et paiement ne sont pas encore activés.',status:'En préparation · paiement indisponible',currency:'Devise',period:'Périodicité',monthly:'Mensuel',annual:'Annuel · paiement anticipé',free:'Gratuit',trialDuration:'Essai de 7 jours',trial1:'3 analyses audio pendant la période d’essai',trial2:'Mesures LUFS, RMS, True Peak et LRA',trial3:'Une comparaison de référence et un rapport de démonstration',academic:'Académique',student1:'30 analyses par période de facturation',student2:'Comparaison des morceaux et rapports de recherche',student3:'Export PDF et CSV',student4:'Vérification du statut étudiant requise',pro:'Professionnels',pro1:'120 analyses par période de facturation',pro2:'Comparaison de lots de morceaux à une référence',pro3:'Rapports techniques avancés et historique des projets',pro4:'Export des résultats et des données',unavailable:'Bientôt',disclaimer:'Les tarifs et quotas sont indicatifs. Les quotas, abonnements payants et paiements ne sont pas encore activés. Aucun paiement ne sera prélevé depuis cette page.'},
+ en:{title:'Subscription plans',subtitle:'Proposed prices for planning; subscriptions and payments are not yet enabled.',status:'In preparation · no payments',currency:'Currency',period:'Billing period',monthly:'Monthly',annual:'Annual · prepaid',free:'Free',trialDuration:'7-day trial',trial1:'3 audio analyses during the trial',trial2:'LUFS, RMS, True Peak and LRA measurements',trial3:'One reference comparison and demo report',academic:'Academic',student1:'30 analyses per billing period',student2:'Track comparisons and research reports',student3:'PDF and CSV export',student4:'Student status verification required',pro:'Professional',pro1:'120 analyses per billing period',pro2:'Batch comparison against one reference track',pro3:'Advanced technical reports and project history',pro4:'Export results and data',unavailable:'Coming soon',disclaimer:'Prices and quotas are planning examples only. Quotas, paid subscriptions and payment processing are not active. No payment will be collected on this page.'}
+};
+function setLang(c){
+ const locale=T[c]||T.en;document.documentElement.lang=c;document.documentElement.dir=c==='ar'?'rtl':'ltr';
+ document.querySelectorAll('[data-i18n]').forEach(e=>{const value=locale[e.dataset.i18n];if(value!==undefined)e.textContent=value});
+ const plans=PLAN_T[c]||PLAN_T.en;
+ document.querySelectorAll('[data-plan-i18n]').forEach(e=>{const value=plans[e.dataset.planI18n];if(value!==undefined)e.textContent=value});
+ const period=$('pricingPeriod');if(period&&period.options.length>=2){period.options[0].textContent=plans.monthly;period.options[1].textContent=plans.annual}
+ if($('studentPeriod'))$('studentPeriod').textContent=c==='ar'?'/ شهرياً':c==='fr'?'/ mois':'/ month';
+ if($('professionalPeriod'))$('professionalPeriod').textContent=c==='ar'?'/ شهرياً':c==='fr'?'/ mois':'/ month';
+ if($('fileName')&&!selected.length)$('fileName').textContent=locale.none||plans.free;
+}
+lang.onchange=()=>{setLang(lang.value);loadProjectWorkspace();loadBenchmarks();if(typeof loadExternalTestAnnotations==='function'){loadExternalTestAnnotations();refreshExternalTestReadiness();loadExternalTestRuns()}};
+setLang(lang.value||'ar');
 input.onchange=()=>{
  const files=[...input.files],total=files.reduce((sum,file)=>sum+file.size,0);
  selected=[];
