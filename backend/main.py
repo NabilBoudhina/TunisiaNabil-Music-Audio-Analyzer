@@ -1266,15 +1266,23 @@ def import_youtube_ads_csv(file:UploadFile=File(...),request:Request=None):
             try: require_owner_column(c,'youtube_ad_campaign_daily')
             except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for item in rows:
-            c.execute("""INSERT INTO youtube_ad_campaign_daily
-              (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at,owner_user_id)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-              ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
-              campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,
-              cost=excluded.cost,currency_code=excluded.currency_code,video_views=excluded.video_views,
-              conversions=excluded.conversions,source_file_name=excluded.source_file_name,created_at=excluded.created_at
-              WHERE youtube_ad_campaign_daily.owner_user_id=excluded.owner_user_id""",
-              (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now,owner))
+            if owner:
+                c.execute("""INSERT INTO youtube_ad_campaign_daily
+                  (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at,owner_user_id)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
+                  campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,cost=excluded.cost,
+                  currency_code=excluded.currency_code,video_views=excluded.video_views,conversions=excluded.conversions,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at
+                  WHERE youtube_ad_campaign_daily.owner_user_id=excluded.owner_user_id""",
+                  (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now,owner))
+            else:
+                c.execute("""INSERT INTO youtube_ad_campaign_daily
+                  (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
+                  campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,cost=excluded.cost,
+                  currency_code=excluded.currency_code,video_views=excluded.video_views,conversions=excluded.conversions,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now))
             saved.append(item)
     return {'imported':len(saved),'campaign_ids':sorted({x['campaign_id'] for x in saved}),
       'source_file_name':file.filename,'source':'researcher_supplied_paid_campaign_export',
