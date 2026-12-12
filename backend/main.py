@@ -921,12 +921,19 @@ def _benchmark_numeric_metrics(result):
             values[f'advanced.melody_rhythm.{section}.{key}'] = float(value)
     return values
 
-def _benchmark_report(set_id:int):
+def _benchmark_report(set_id:int,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
         set_row=c.execute('SELECT * FROM benchmark_sets WHERE id=?',(set_id,)).fetchone()
         if not set_row:
             raise HTTPException(404,'Benchmark set not found')
-        tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(set_id,)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'analyses')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id AND a.owner_user_id=? WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(owner,set_id)).fetchall()
+        else:
+            tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(set_id,)).fetchall()
     prepared=[]
     for row in tracks:
         item=dict(row)
@@ -955,13 +962,13 @@ def _benchmark_report(set_id:int):
     return {'benchmark_set':dict(set_row),'generated_at':datetime.now(timezone.utc).isoformat(),'tracks':prepared,'reference_summary':summaries,'linked_track_count':sum(1 for x in prepared if x['analysis_available']),'unlinked_track_count':sum(1 for x in prepared if not x['analysis_available']),'method_notes':['Only measurements stored in linked audio analyses are included; unlinked tracks remain missing.','Reference means and sample standard deviations are descriptive and use only linked tracks marked reference.','Experimental differences and z-scores describe deviation from the linked reference subset; they do not establish influence, copying, quality, or causation.','Metrics are compared only when present in the corresponding stored analysis; no imputation is performed.','LRA is an approximation and tempo is an algorithmic estimate; verify by listening.']}
 
 @app.get('/api/benchmarks/{set_id}/evolution')
-def benchmark_evolution(set_id: int):
+def benchmark_evolution(set_id: int,request:Request=None):
     """Year-by-year descriptive trends for linked reference analyses only.
 
     Experimental tracks are returned as separate observations and are never
     included in the reference trend fit.
     """
-    report = _benchmark_report(set_id)
+    report = _benchmark_report(set_id,request)
     tracks = report['tracks']
     reference_tracks = [x for x in tracks if x['role'] == 'reference' and x['analysis_available']]
     experimental_tracks = [x for x in tracks if x['role'] == 'experimental' and x['analysis_available']]
@@ -1011,19 +1018,29 @@ def benchmark_evolution_csv(set_id: int):
 
 # --- V1.0.0 · transparent research-readiness and provenance audit -----------
 @app.get('/api/benchmarks/{set_id}/readiness')
-def benchmark_research_readiness(set_id: int):
-    report = _benchmark_report(set_id)
+def benchmark_research_readiness(set_id: int,request:Request=None):
+    report = _benchmark_report(set_id,request)
+    owner=_request_owner(request)
     with conn() as c:
-        metadata = c.execute("""SELECT COUNT(*) AS recordings,
-            SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
-            SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
-            FROM dataset_recording_metadata""").fetchone()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'dataset_recording_metadata')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            metadata = c.execute("""SELECT COUNT(*) AS recordings,
+                SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
+                SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
+                FROM dataset_recording_metadata WHERE owner_user_id=?""",(owner,)).fetchone()
+        else:
+            metadata = c.execute("""SELECT COUNT(*) AS recordings,
+                SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
+                SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
+                FROM dataset_recording_metadata""").fetchone()
     metadata_summary = {k: int(metadata[k] or 0) for k in ('recordings','documented_rights','source_references')}
     return build_research_readiness(report, metadata_summary)
 
 @app.get('/api/benchmarks/{set_id}/readiness.csv')
-def benchmark_research_readiness_csv(set_id: int):
-    data = benchmark_research_readiness(set_id)
+def benchmark_research_readiness_csv(set_id: int,request:Request=None):
+    data = benchmark_research_readiness(set_id,request)
     output = io.StringIO(); writer = csv.writer(output)
     writer.writerow(['section','key','status','label','detail'])
     writer.writerow(['metric_coverage_header','metric','tracks_with_measurement','',''])
@@ -1038,12 +1055,12 @@ def benchmark_research_readiness_csv(set_id: int):
         headers={'Content-Disposition':'attachment; filename=tnmaa_research_readiness_v1_0_0.csv'})
 
 @app.get('/api/benchmarks/{set_id}/report')
-def benchmark_report(set_id:int):
-    return _benchmark_report(set_id)
+def benchmark_report(set_id:int,request:Request=None):
+    return _benchmark_report(set_id,request)
 
 @app.get('/api/benchmarks/{set_id}/report.csv')
-def benchmark_report_csv(set_id:int):
-    report=_benchmark_report(set_id)
+def benchmark_report_csv(set_id:int,request:Request=None):
+    report=_benchmark_report(set_id,request)
     output=io.StringIO(); writer=csv.writer(output)
     writer.writerow(['benchmark_set','year','title','artist','role','analysis_id','file_name','metric','value','reference_mean','difference_from_reference_mean','z_score','reference_n'])
     for track in report['tracks']:
@@ -1054,8 +1071,8 @@ def benchmark_report_csv(set_id:int):
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_reference_benchmark_v0_9_9.csv'})
 
 @app.get('/api/benchmarks/{set_id}/report.pdf')
-def benchmark_report_pdf(set_id:int,lang:str='ar'):
-    report=_benchmark_report(set_id)
+def benchmark_report_pdf(set_id:int,lang:str='ar',request:Request=None):
+    report=_benchmark_report(set_id,request)
     try:
         content=build_benchmark_pdf(report,lang=lang)
     except Exception as exc:
