@@ -2125,10 +2125,27 @@ def review_multi_instrument_label(label_id: int, status: str = Form(...), review
    c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id))
  return {'label_id':label_id,'review_status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
-def _accepted_multilabel_rows(c):
- rows=c.execute('''SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
-      FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted'
-      JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' ORDER BY a.id''').fetchall()
+def _dataset_owner_ready(c,owner):
+ if not owner: return
+ from .ownership import require_owner_column, OwnershipSchemaUnavailable
+ try:
+  for table in ('timbre_dataset_annotations','timbre_annotation_reviews','multi_instrument_presence_labels'):
+   require_owner_column(c,table)
+ except OwnershipSchemaUnavailable as exc:
+  raise HTTPException(503,'Account ownership schema is not ready.') from exc
+
+def _accepted_multilabel_rows(c,owner=None):
+ _dataset_owner_ready(c,owner)
+ if owner:
+  rows=c.execute("""SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
+       FROM timbre_dataset_annotations a
+       JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted' AND ar.owner_user_id=?
+       JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' AND l.owner_user_id=?
+       WHERE a.owner_user_id=? ORDER BY a.id""",(owner,owner,owner)).fetchall()
+ else:
+  rows=c.execute("""SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
+       FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted'
+       JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' ORDER BY a.id""").fetchall()
  grouped={}
  for row in rows:
   key=row['annotation_id']
@@ -2137,63 +2154,84 @@ def _accepted_multilabel_rows(c):
  return list(grouped.values())
 
 @app.get('/api/dataset/multi-instrument-readiness')
-def multi_instrument_dataset_readiness():
+def multi_instrument_dataset_readiness(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=_accepted_multilabel_rows(c)
-  pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending'").fetchone()['n']
-  rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected'").fetchone()['n']
+  _dataset_owner_ready(c,owner)
+  rows=_accepted_multilabel_rows(c,owner)
+  if owner:
+   pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending' AND owner_user_id=?",(owner,)).fetchone()['n']
+   rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected' AND owner_user_id=?",(owner,)).fetchone()['n']
+  else:
+   pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending'").fetchone()['n']
+   rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected'").fetchone()['n']
  result=multilabel_readiness(rows)
  result['label_review_counts']={'pending':int(pending),'rejected':int(rejected),'accepted':sum(len(x['labels']) for x in rows)}
  return result
 
 @app.post('/api/dataset/multi-instrument-baseline-evaluation')
-def multi_instrument_baseline_evaluation():
- with conn() as c: rows=_accepted_multilabel_rows(c)
- try:
-  return evaluate_multilabel_baseline(rows)
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+def multi_instrument_baseline_evaluation(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c: rows=_accepted_multilabel_rows(c,owner)
+ try: return evaluate_multilabel_baseline(rows)
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.get('/api/dataset/instrument-readiness')
-def instrument_dataset_readiness():
- with conn() as c: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+def instrument_dataset_readiness(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
  return dataset_readiness(rows)
 
 @app.post('/api/dataset/instrument-baseline-evaluation')
-def instrument_baseline_evaluation():
- with conn() as c: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
- try:
-  return evaluate_nearest_centroid(rows)
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+def instrument_baseline_evaluation(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+ try: return evaluate_nearest_centroid(rows)
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.post('/api/dataset/instrument-model-comparison')
-def instrument_model_comparison(repeats: int = 10):
- if repeats < 3 or repeats > 30:
-  raise HTTPException(422, detail='repeats must be between 3 and 30')
+def instrument_model_comparison(repeats: int = 10,request:Request=None):
+ if repeats < 3 or repeats > 30: raise HTTPException(422, detail='repeats must be between 3 and 30')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  review_counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,owner)).fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,owner)).fetchall()}
+  else:
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_model_comparison(rows,repeats=repeats)
   result['annotation_policy']={'included':'accepted annotations only','review_status_counts':{k:int(review_counts.get(k,0)) for k in ('accepted','pending','rejected')},'excluded_pending':int(review_counts.get('pending',0)),'excluded_rejected':int(review_counts.get('rejected',0))}
   return result
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.post('/api/dataset/instrument-repeated-evaluation')
-def instrument_repeated_evaluation(repeats: int = 10):
- if repeats < 3 or repeats > 30:
-  raise HTTPException(422, detail='repeats must be between 3 and 30')
+def instrument_repeated_evaluation(repeats: int = 10,request:Request=None):
+ if repeats < 3 or repeats > 30: raise HTTPException(422, detail='repeats must be between 3 and 30')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  review_counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,owner)).fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,owner)).fetchall()}
+  else:
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_repeated_grouped_holdout(rows,repeats=repeats)
   result['annotation_policy']={'included':'accepted annotations only','review_status_counts':{k:int(review_counts.get(k,0)) for k in ('accepted','pending','rejected')},'excluded_pending':int(review_counts.get('pending',0)),'excluded_rejected':int(review_counts.get('rejected',0))}
   return result
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 
 @app.post('/api/dataset/external-test-annotations')
