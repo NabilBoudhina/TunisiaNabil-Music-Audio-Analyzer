@@ -2031,11 +2031,23 @@ def external_test_readiness(request: Request):
  return {'training_classes':train_classes,'accepted_external_annotations':len(accepted),'external_source_recordings':len(accepted_hashes),'external_recordings_by_training_class':ext_counts,'review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')},'source_hash_overlap_count':len(overlap),'source_hash_overlap':overlap,'missing_external_classes':missing,'status':'ready_for_external_evaluation' if len(train_classes)>0 and not missing and not overlap else 'not_ready'}
 
 @app.post('/api/dataset/external-test-evaluation')
-def external_test_evaluation():
+def external_test_evaluation(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations')
+    require_owner_column(c,'external_test_annotations')
+    require_owner_column(c,'external_test_runs')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,)).fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,)).fetchall()]
+   counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,)).fetchall()}
+  else:
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_external_dataset(training,external)
   result['annotation_policy']={'training':'accepted training annotations only','external_test':'accepted external annotations only; separate table and fixed holdout','external_review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')}}
@@ -2043,8 +2055,13 @@ def external_test_evaluation():
   training_hashes=sorted({row['file_sha256'] for row in training})
   external_hashes=sorted({row['file_sha256'] for row in external})
   with conn() as c:
-   prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs').fetchone()['n']
-   cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json) VALUES(?,?,?,?)',
+   if owner:
+    prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs WHERE owner_user_id=?',(owner,)).fetchone()['n']
+    cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json,owner_user_id) VALUES(?,?,?,?,?)',
+     (run_time,json.dumps(training_hashes),json.dumps(external_hashes),json.dumps(result,ensure_ascii=False),owner))
+   else:
+    prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs').fetchone()['n']
+    cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json) VALUES(?,?,?,?)',
      (run_time,json.dumps(training_hashes),json.dumps(external_hashes),json.dumps(result,ensure_ascii=False)))
    result['run_id']=cur.lastrowid
    result['run_created_at']=run_time
