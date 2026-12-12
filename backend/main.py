@@ -497,7 +497,7 @@ async def maqam_profile(file:UploadFile=File(...)):
  try:
   temp=await _limited_temp_upload(file,suffix)
   profile=await _run_music_analysis(analyze_maqam_profile,temp)
-   return {'file_name':file.filename or 'audio', **profile}
+  return {'file_name':file.filename or 'audio', **profile}
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Maqam profile analysis failed: {exc}')
  finally:
