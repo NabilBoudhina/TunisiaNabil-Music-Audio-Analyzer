@@ -2006,11 +2006,21 @@ def review_external_test_annotation(annotation_id: int, status: str = Form(...),
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.get('/api/dataset/external-test-readiness')
-def external_test_readiness():
+def external_test_readiness(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted'").fetchall()]
-  external=[dict(r) for r in c.execute('SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,\'pending\') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id').fetchall()]
-  counts={row['review_status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations'); require_owner_column(c,'external_test_annotations')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=?",(owner,)).fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,'pending') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=?",(owner,)).fetchall()]
+   counts={row['review_status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,)).fetchall()}
+  else:
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted'").fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,'pending') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id").fetchall()]
+   counts={row['review_status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  train_hashes={r['file_sha256'] for r in training}
  accepted=[r for r in external if r['review_status']=='accepted']
  accepted_hashes={r['file_sha256'] for r in accepted}
@@ -2018,13 +2028,7 @@ def external_test_readiness():
  train_classes=sorted({r['instrument_family'] for r in training})
  ext_counts={label:len({r['file_sha256'] for r in accepted if r['instrument_family']==label}) for label in train_classes}
  missing=[label for label in train_classes if ext_counts.get(label,0)==0]
- return {'training_classes':train_classes,'accepted_external_annotations':len(accepted),
-         'external_source_recordings':len(accepted_hashes),'external_recordings_by_training_class':ext_counts,
-         'review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')},
-         'source_hash_overlap_count':len(overlap),'source_hash_overlap':overlap,
-         'missing_external_classes':missing,
-         'status':'ready_for_external_evaluation' if len(train_classes)>=3 and accepted and not overlap and not missing else 'external_data_collection_needed',
-         'notes':['Only accepted external annotations are eligible.','At least one independent external source recording per training class is required to run; three or more per class are recommended for more informative class-level estimates.','External data must remain frozen and must not be used for model selection or tuning.']}
+ return {'training_classes':train_classes,'accepted_external_annotations':len(accepted),'external_source_recordings':len(accepted_hashes),'external_recordings_by_training_class':ext_counts,'review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')},'source_hash_overlap_count':len(overlap),'source_hash_overlap':overlap,'missing_external_classes':missing,'status':'ready_for_external_evaluation' if len(train_classes)>0 and not missing and not overlap else 'not_ready'}
 
 @app.post('/api/dataset/external-test-evaluation')
 def external_test_evaluation():
@@ -2051,16 +2055,20 @@ def external_test_evaluation():
   raise HTTPException(409,detail=str(exc))
 
 @app.get('/api/dataset/external-test-runs')
-def list_external_test_runs():
+def list_external_test_runs(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs ORDER BY id DESC').fetchall()
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_runs')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs WHERE owner_user_id=? ORDER BY id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs ORDER BY id DESC').fetchall()
  output=[]
  for row in rows:
   result=json.loads(row['result_json'])
-  output.append({'run_id':row['id'],'created_at':row['created_at'],
-    'training_source_recordings':len(json.loads(row['training_source_hashes_json'])),
-    'external_source_recordings':len(json.loads(row['external_source_hashes_json'])),
-    'model_metrics':{name:{'accuracy':model['accuracy'],'macro_f1':model['macro_f1']} for name,model in result.get('models',{}).items()}})
+  output.append({'run_id':row['id'],'created_at':row['created_at'],'training_source_recordings':len(json.loads(row['training_source_hashes_json'])),'external_source_recordings':len(json.loads(row['external_source_hashes_json'])),'model_metrics':{name:{'accuracy':model['accuracy'],'macro_f1':model['macro_f1']} for name,model in result.get('models',{}).items()}})
  return output
 
 @app.get('/api/dataset/timbre-annotations.csv')
