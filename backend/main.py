@@ -46,7 +46,7 @@ app.add_middleware(
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
 
-async def _write_upload_limited(upload: UploadFile, destination: Path) -> int:
+async def _write_upload_limited(upload: UploadFile, destination: Path) -> tuple[int, str]:
     """Stream an audio upload to disk with a hard 20 MiB ceiling."""
     total = 0
     digest = hashlib.sha256()
