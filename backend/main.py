@@ -1425,15 +1425,24 @@ def youtube_traffic_source_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_traffic_source_template_v1_3_0.csv'})
 
 @app.get('/api/youtube-impact/videos')
-def list_youtube_impact_videos():
+def list_youtube_impact_videos(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
-          COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily
-          GROUP BY video_id ORDER BY video_id""").fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
+              COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily WHERE owner_user_id=?
+              GROUP BY video_id ORDER BY video_id""",(owner,)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
+              COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily
+              GROUP BY video_id ORDER BY video_id""").fetchall()
     return [dict(x) for x in rows]
 
 @app.post('/api/youtube-impact/report')
-def youtube_paid_vs_nonpaid_report(payload:dict):
+def youtube_paid_vs_nonpaid_report(payload:dict,request:Request=None):
     video_id=str(payload.get('video_id') or '').strip(); campaign_id=str(payload.get('campaign_id') or '').strip()
     start=str(payload.get('start_date') or ''); end=str(payload.get('end_date') or '')
     if not video_id or not campaign_id: raise HTTPException(400,'video_id and campaign_id are required')
@@ -1441,9 +1450,18 @@ def youtube_paid_vs_nonpaid_report(payload:dict):
         start=datetime.strptime(start,'%Y-%m-%d').date().isoformat(); end=datetime.strptime(end,'%Y-%m-%d').date().isoformat()
     except ValueError: raise HTTPException(400,'start_date and end_date must use YYYY-MM-DD')
     if start>end: raise HTTPException(400,'start_date must not be after end_date')
+    owner=_request_owner(request)
     with conn() as c:
-        traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(video_id,start,end)).fetchall()]
-        ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(campaign_id,video_id,start,end)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_traffic_source_daily'); require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE owner_user_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(owner,video_id,start,end)).fetchall()]
+            ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE owner_user_id=? AND campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(owner,campaign_id,video_id,start,end)).fetchall()]
+        else:
+            traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(video_id,start,end)).fetchall()]
+            ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(campaign_id,video_id,start,end)).fetchall()]
     if not traffic: raise HTTPException(404,'No traffic-source rows found for this video and date range')
     if not ads: raise HTTPException(404,'No paid campaign rows found for this campaign, video and date range')
     source_summary=summarize_sources(traffic)
@@ -1468,9 +1486,16 @@ def youtube_paid_vs_nonpaid_report(payload:dict):
         'Missing dates are not treated as zero. Cost and rates are shown only when currency and required denominators are consistent.' ]}
 
 @app.get('/api/youtube-impact/traffic.csv')
-def youtube_traffic_source_export(video_id:str):
+def youtube_traffic_source_export(video_id:str,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE video_id=? ORDER BY report_date,traffic_source""",(video_id,)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE owner_user_id=? AND video_id=? ORDER BY report_date,traffic_source""",(owner,video_id)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE video_id=? ORDER BY report_date,traffic_source""",(video_id,)).fetchall()
     if not rows: raise HTTPException(404,'No traffic-source records found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -1523,18 +1548,35 @@ def youtube_retention_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_audience_retention_template_v1_4_0.csv'})
 
 @app.get('/api/youtube-retention/videos')
-def list_youtube_retention_videos():
+def list_youtube_retention_videos(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
-          MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
-          FROM youtube_retention_points GROUP BY video_id,sample_type ORDER BY video_id,sample_type""").fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
+              MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? GROUP BY video_id,sample_type ORDER BY video_id,sample_type""",(owner,)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
+              MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
+              FROM youtube_retention_points GROUP BY video_id,sample_type ORDER BY video_id,sample_type""").fetchall()
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube-retention/report')
-def youtube_retention_report(video_id:str,sample_type:str=''):
+def youtube_retention_report(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
-          FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()]
+        else:
+            rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
     if not rows: raise HTTPException(404,'No retention curve points found for this video and sample type')
     try: result=analyze_retention_points(rows)
     except ValueError as exc: raise HTTPException(422,str(exc))
@@ -1542,10 +1584,18 @@ def youtube_retention_report(video_id:str,sample_type:str=''):
       'analysis':result}
 
 @app.get('/api/youtube-retention/points.csv')
-def youtube_retention_points_csv(video_id:str,sample_type:str=''):
+def youtube_retention_points_csv(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
-          FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()
     if not rows: raise HTTPException(404,'No retention curve points found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -1600,13 +1650,24 @@ def youtube_music_sections_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_music_sections_retention_template_v1_5_0.csv'})
 
 @app.get('/api/youtube-structure-retention/report')
-def youtube_music_structure_retention_report(video_id:str,sample_type:str=''):
+def youtube_music_structure_retention_report(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
-          WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
-        sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
-          spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
-          WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points'); require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()]
+            sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY start_seconds""",(owner,video_id,sample_type)).fetchall()]
+        else:
+            curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
+              WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
+            sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()]
     if not curves: raise HTTPException(404,'No retention curve points found for this video and sample type')
     if not sections: raise HTTPException(404,'No researcher-labelled musical sections found for this video and sample type')
     try: result=analyze_structure_retention(curves,sections)
@@ -1615,11 +1676,20 @@ def youtube_music_structure_retention_report(video_id:str,sample_type:str=''):
       'retention_source_files':sorted({x['source_file_name'] for x in curves if x.get('source_file_name')}),'analysis':result}
 
 @app.get('/api/youtube-structure-retention/sections.csv')
-def youtube_music_sections_export(video_id:str,sample_type:str=''):
+def youtube_music_sections_export(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
-          spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
-          WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY start_seconds""",(owner,video_id,sample_type)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()
     if not rows: raise HTTPException(404,'No musical sections found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
