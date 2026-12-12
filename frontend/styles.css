@@ -136,3 +136,47 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 
 /* Subscription plans — visible preview; checkout remains disabled until launch. */
 .pricing-panel{overflow:hidden}.pricing-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.plan-card{display:flex;flex-direction:column;min-width:0;padding:18px;border:1px solid var(--line);border-radius:15px;background:rgba(255,255,255,.025)}.plan-card.student-plan{border-color:rgba(77,163,255,.55)}.plan-card.pro-plan{background:linear-gradient(160deg,rgba(77,163,255,.10),rgba(255,255,255,.02))}.plan-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.plan-top h3{margin:0;font-size:18px}.plan-pill{padding:4px 9px;border:1px solid var(--line);border-radius:99px;color:var(--muted);font-size:11px}.plan-price{margin:17px 0 2px;font-size:30px;font-weight:800;letter-spacing:-.5px}.plan-period{margin:0 0 12px;color:var(--muted);font-size:12px}.plan-card ul{padding-inline-start:20px;margin:10px 0 18px;line-height:1.9;color:var(--muted);font-size:13px}.plan-action{margin-top:auto;width:100%;opacity:.65;cursor:not-allowed}.plan-disclaimer{margin:18px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:12px;line-height:1.8}@media(max-width:760px){.pricing-grid{grid-template-columns:1fr}.plan-card{padding:16px}}
+
+
+/* TNMAA hero title — subtle entrance and living accent */
+.hero .eyebrow{
+  animation:tnmaaFadeUp .75s ease-out both;
+}
+.hero h1{
+  position:relative;
+  display:inline-block;
+  animation:tnmaaTitleIn 1s cubic-bezier(.2,.75,.25,1) both;
+  text-shadow:0 0 24px rgba(104,213,232,.12);
+}
+.hero h1::after{
+  content:"";
+  position:absolute;
+  inset-inline-start:0;
+  bottom:-9px;
+  width:clamp(58px,12vw,112px);
+  height:3px;
+  border-radius:99px;
+  background:linear-gradient(90deg,var(--accent),rgba(104,213,232,.08));
+  transform-origin:right center;
+  animation:tnmaaAccentIn .9s .35s ease-out both;
+}
+.hero .sub{
+  animation:tnmaaFadeUp .85s .2s ease-out both;
+}
+@keyframes tnmaaTitleIn{
+  from{opacity:0;transform:translateY(18px);letter-spacing:.015em}
+  to{opacity:1;transform:translateY(0);letter-spacing:normal}
+}
+@keyframes tnmaaFadeUp{
+  from{opacity:0;transform:translateY(10px)}
+  to{opacity:1;transform:translateY(0)}
+}
+@keyframes tnmaaAccentIn{
+  from{opacity:0;transform:scaleX(.25)}
+  to{opacity:1;transform:scaleX(1)}
+}
+@media(prefers-reduced-motion:reduce){
+  .hero .eyebrow,.hero h1,.hero .sub,.hero h1::after{
+    animation:none!important;
+  }
+}
