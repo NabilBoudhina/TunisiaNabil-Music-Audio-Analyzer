@@ -1,9 +1,8 @@
 """One-time server-side storage for Google OIDC authorization attempts.
 
-The PKCE verifier is encrypted at rest with a dedicated Fernet key. State and
-nonce are stored as SHA-256 digests. Callers must keep the encryption key in a
-secret manager/environment variable, never in source control or the database.
-This module does not expose HTTP routes or perform the OAuth token exchange.
+State and nonce hashes plus encrypted nonce and PKCE verifier are stored.
+The encryption key belongs in a secret manager/environment variable.
+This module does not expose HTTP routes or perform OAuth token exchange.
 """
 from __future__ import annotations
 
@@ -52,22 +51,26 @@ def create_login_attempt(
     now: datetime | None = None,
     ttl_seconds: int = 600,
 ) -> dict[str, str]:
-    """Persist hashed state/nonce and encrypted verifier; return challenge once."""
+    """Persist state/nonce digests and encrypted nonce/verifier."""
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 30 <= ttl_seconds <= 900:
         raise OIDCLoginAttemptError("Login attempt TTL must be between 30 and 900 seconds")
     created = _utc(now)
     challenge = create_oidc_login_challenge()
     attempt_id = secrets.token_urlsafe(18)
-    ciphertext = _fernet(encryption_key).encrypt(challenge.code_verifier.encode("ascii"))
+    cipher = _fernet(encryption_key)
+    nonce_ciphertext = cipher.encrypt(challenge.nonce.encode("ascii"))
+    verifier_ciphertext = cipher.encrypt(challenge.code_verifier.encode("ascii"))
     connection.execute(
         """INSERT INTO oidc_login_attempts
-           (id, state_hash, nonce_hash, code_verifier_ciphertext, created_at, expires_at, consumed_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL)""",
+           (id, state_hash, nonce_hash, nonce_ciphertext, code_verifier_ciphertext,
+            created_at, expires_at, consumed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)""",
         (
             attempt_id,
             _digest(challenge.state),
             _digest(challenge.nonce),
-            ciphertext,
+            nonce_ciphertext,
+            verifier_ciphertext,
             created.isoformat(),
             (created + timedelta(seconds=ttl_seconds)).isoformat(),
         ),
@@ -87,25 +90,30 @@ def consume_login_attempt(
     encryption_key: bytes | str,
     *,
     received_state: str,
-    received_nonce: str,
     now: datetime | None = None,
 ) -> dict[str, str] | None:
-    """Consume a matching, unexpired attempt once and return its PKCE verifier."""
+    """Consume a matching state once; return the expected nonce and PKCE verifier."""
     current = _utc(now).isoformat()
     try:
         state_hash = _digest(received_state)
-        nonce_hash = _digest(received_nonce)
         cipher = _fernet(encryption_key)
     except OIDCLoginAttemptError:
         return None
 
     row = connection.execute(
-        """SELECT id, nonce_hash, code_verifier_ciphertext
+        """SELECT id, nonce_hash, nonce_ciphertext, code_verifier_ciphertext
            FROM oidc_login_attempts
            WHERE state_hash=? AND consumed_at IS NULL AND expires_at > ?""",
         (state_hash, current),
     ).fetchone()
-    if row is None or not secrets.compare_digest(row[1], nonce_hash):
+    if row is None:
+        return None
+    try:
+        nonce = cipher.decrypt(row[2]).decode("ascii")
+        verifier = cipher.decrypt(row[3]).decode("ascii")
+    except (InvalidToken, UnicodeDecodeError):
+        return None
+    if not secrets.compare_digest(row[1], _digest(nonce)):
         return None
 
     cursor = connection.execute(
@@ -115,8 +123,4 @@ def consume_login_attempt(
     )
     if cursor.rowcount != 1:
         return None
-    try:
-        verifier = cipher.decrypt(row[2]).decode("ascii")
-    except (InvalidToken, UnicodeDecodeError):
-        return None
-    return {"attempt_id": row[0], "code_verifier": verifier}
+    return {"attempt_id": row[0], "nonce": nonce, "code_verifier": verifier}
