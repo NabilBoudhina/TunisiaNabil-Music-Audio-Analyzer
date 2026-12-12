@@ -51,7 +51,7 @@ def test_google_subject_unique_but_email_can_be_shared():
 
 def test_upgrade_failure_rolls_back_schema_changes():
     db = make_db()
-    db.execute("CREATE TRIGGER fail_owner_column BEFORE ALTER TABLE analyses BEGIN SELECT RAISE(ABORT, 'forced failure'); END")
+    db.execute("CREATE TABLE idx_analyses_owner_user_id (collision INTEGER)")
     try:
         upgrade(db)
     except sqlite3.DatabaseError:
