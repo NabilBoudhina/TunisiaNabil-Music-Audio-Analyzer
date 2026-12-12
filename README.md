@@ -3,7 +3,7 @@
 Research-oriented local web application for analyzing and comparing music files. This release continues the v0.2 codebase and retains the original core analysis, SQLite history and Excel export while adding advanced feature extraction and comparison.
 
 ## Features
-- MP3, WAV, FLAC, OGG and M4A upload; batch analysis up to 12 files.
+- MP3, WAV, FLAC, OGG and M4A upload; batch analysis up to 28 files per selection (20 MiB per file; 120 MiB combined upload cap).
 - Core v0.2: sample peak, 16x polyphase true-peak estimate, RMS, crest factor, integrated LUFS, EBU Tech 3342-style LRA, Welch frequency-band energy, spectral centroid/bandwidth/rolloff/flatness and stereo correlation/Mid-Side indicators.
 - Advanced: harmonic CQT chroma, indicative major/minor key profile, Tonnetz, beat tracking, half/double tempo candidates, onset count/density, tempogram summary, spectral contrast, MFCC summaries, HPSS energy indicators and candidate structural novelty boundaries.
 - Reference vs experimental comparison with per-domain descriptive cosine similarity and raw/symmetric metric differences.
