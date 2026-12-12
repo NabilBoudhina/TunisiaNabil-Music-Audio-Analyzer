@@ -46,6 +46,17 @@ app.add_middleware(
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
 
+async def _limited_temp_upload(upload: UploadFile, suffix: str) -> str:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        destination = Path(tmp.name)
+    try:
+        await _write_upload_limited(upload, destination)
+        return str(destination)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+
 async def _write_upload_limited(upload: UploadFile, destination: Path) -> tuple[int, str]:
     """Stream an audio upload to disk with a hard 20 MiB ceiling."""
     total = 0
@@ -366,7 +377,7 @@ async def phrase_analysis(file:UploadFile=File(...), window_s:float=8.0, hop_s:f
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   result=analyze_melodic_modal_timeline(temp,window_s=window_s,hop_s=hop_s)
   result['file_name']=file.filename or 'vocal_stem'
   return result
@@ -381,7 +392,7 @@ async def melodic_detail(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   vocal=analyze_vocal_stem(temp)
   events=vocal.get('note_events',[])
   return {'file_name':file.filename or 'vocal_stem',
@@ -401,8 +412,8 @@ async def compare_melodies(reference_file:UploadFile=File(...),comparison_file:U
   for upload in (reference_file,comparison_file):
    suffix=Path(upload.filename or '').suffix.lower()
    if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
-   with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-    shutil.copyfileobj(upload.file,tmp); temps.append(tmp.name); extracted.append(analyze_vocal_stem(tmp.name))
+   path=await _limited_temp_upload(upload,suffix)
+   temps.append(path); extracted.append(analyze_vocal_stem(path))
   result=compare_melodic_contours(extracted[0].get('note_events',[]),extracted[1].get('note_events',[]))
   return {'reference_file':reference_file.filename or 'reference',
           'comparison_file':comparison_file.filename or 'comparison', **result}
@@ -418,7 +429,7 @@ async def maqam_profile(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   return {'file_name':file.filename or 'audio', **analyze_maqam_profile(temp)}
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Maqam profile analysis failed: {exc}')
@@ -431,7 +442,7 @@ async def intelligent_music_analysis(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   result=analyze_intelligent_music(temp)
   result['file_name']=file.filename or 'audio'
   return result
@@ -447,7 +458,7 @@ async def rhythm_pattern_analysis(file:UploadFile=File(...), beats_per_bar:int=F
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   pattern=None
   if reference_pattern.strip():
    try: pattern=[float(x.strip()) for x in reference_pattern.split(',') if x.strip()]
@@ -467,7 +478,7 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   vocal=analyze_vocal_stem(temp)
   result=analyze_ornamentation_events(vocal.get('note_events',[]))
   result['file_name']=file.filename or 'vocal_stem'
@@ -494,7 +505,7 @@ async def analyze_vocal(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   result=analyze_vocal_stem(temp)
   result['file_name']=file.filename or 'vocal_stem'
   return result
@@ -1668,8 +1679,7 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
  if not (0 <= start_s < end_s) or end_s-start_s < .5: raise HTTPException(400,'Select a valid segment of at least 0.5 seconds')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-   shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
   features=extract_timbre_segment_features(temp,start_s,end_s)
   owner=_request_owner(request)
@@ -1875,8 +1885,7 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
  if not (0 <= start_s < end_s) or end_s-start_s < .5: raise HTTPException(400,'Select a valid segment of at least 0.5 seconds')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-   shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
   with conn() as c:
    training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
