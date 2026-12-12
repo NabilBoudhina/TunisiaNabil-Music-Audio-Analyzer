@@ -44,6 +44,30 @@ app.add_middleware(
     allow_headers=['Content-Type', 'Authorization', 'X-CSRF-Token'],
 )
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
+MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
+
+async def _write_upload_limited(upload: UploadFile, destination: Path) -> int:
+    """Stream an audio upload to disk with a hard 20 MiB ceiling."""
+    total = 0
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_AUDIO_UPLOAD_BYTES:
+                    raise HTTPException(413, "Audio file exceeds the 20 MB upload limit")
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        if total == 0:
+            raise HTTPException(400, "Audio file is empty")
+        return total
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
 
 from core.database import SQLiteDatabase
 from .auth_routes import router as auth_router
@@ -299,12 +323,8 @@ async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(Tr
     job_dir.mkdir(parents=True,exist_ok=False)
     source=job_dir/("source"+suffix); digest=hashlib.sha256()
     try:
-        with source.open("wb") as out:
-            while True:
-                chunk=await file.read(1024*1024)
-                if not chunk: break
-                digest.update(chunk); out.write(chunk)
-            out.flush(); os.fsync(out.fileno())
+        await _write_upload_limited(file, source)
+        digest.update(source.read_bytes())
         now=datetime.now(timezone.utc).isoformat()
         with conn() as c:
             c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),digest.hexdigest(),str(job_dir/"checkpoint.json"),int(advanced)))
@@ -324,7 +344,8 @@ async def analyze(file:UploadFile=File(...),advanced:bool=True,request:Request=N
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: temp=tmp.name
+  await _write_upload_limited(file, Path(temp))
   result=analyze_audio(temp,file.filename or 'audio')
   if advanced:
    try:
