@@ -17,12 +17,12 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 | Tech 3342 | Synthetic LRA cases 1–4 | Four generated 48 kHz stereo tone sequences; expected 10, 5, 20 and 15 LU; ±1 LU assertions | Automated tests present |
 | Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
-| Tech 3341 | True Peak cases 20–23 | Special 4×-sample-rate construction, anti-alias filtering and four distinct downsampling offsets are not implemented as official fixtures | Not implemented / not validated |
+| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata and measures supplied files, but it does not generate the prescribed 4×-rate signals, apply the specified anti-alias filter, or evaluate the four distinct downsampling offsets | Harness only; standards test procedure NOT IMPLEMENTED / NOT VALIDATED |
 | Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive (70 audio files; 87.4 MB) has not been imported into this repository | Blocked: official archive required |
 
 ## 3. What the current CI result proves
 
-The latest recorded CI run for commit `160366846bac4ffc2e9c4238dc48ae59a060526e` completed with **246 passed, 0 failed, 6 warnings**. This confirms the repository's current automated test suite passed on that commit. It does not establish that the missing official programme fixtures or Tech 3341 cases 20–23 pass.
+The CI run for commit `d21938139887eba4deae4eb532de8f249751fee0` completed with **256 passed, 0 failed, 6 warnings**. The subsequent documentation and dependency-comment-only commits have not yet been independently re-run in CI. This confirms the automated suite passed on d219381; it does not establish that the missing official programme fixtures or Tech 3341 cases 20–23 pass.
 
 ## 4. Known implementation qualifications
 
