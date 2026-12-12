@@ -152,3 +152,36 @@ This section supersedes the aggregate-upload gap statement in §8.3 only for `PO
 ### 9.3 Release decision
 
 **HOLD remains in force.** The Preview deployment validates startup, not full real-audio workflow behavior, multi-user isolation, or Production readiness. Do not enable public multi-user access, live Google OAuth, or Production deployment based on this change.
+
+
+---
+
+## 10. Focused ownership trace — 2026-12-12 (V1.6.1 Preview branch)
+
+**Scope:** Direct inspection of the current `backend/main.py` and `backend/auth_routes.py` after the upload-limit update. This is static code inspection, not a penetration test.
+
+### 10.1 Confirmed fail-open legacy behavior
+
+- `_request_owner(request)` returns `None` when the request is absent or `request.state.user` is not a dictionary with a non-empty string `user_id`.
+- `GET /api/analyses` uses an owner predicate when an owner exists, but selects all rows from `analyses` when owner is `None`.
+- `GET /api/analyses/{analysis_id}`, `POST /api/compare`, and `POST /api/compare/relative` similarly fall back to ID-only or unscoped analysis queries when owner is `None`.
+- `GET /api/analyze/jobs/{job_id}` accepts no Request/principal and selects a job by job ID alone.
+- `PATCH /api/analyses/{analysis_id}/annotations` accepts no Request/principal and selects/updates analysis content by analysis ID alone.
+- `POST /api/analyze/jobs` creates a job row without an owner identity in the inspected INSERT statement. Its background worker updates jobs by job ID and worker lease identity; the public polling route currently does not bind the job to a caller.
+
+### 10.2 Security consequence
+
+A valid login session elsewhere in the application does not establish record ownership for these handlers. The owner-aware branches do not protect requests that reach the `owner is None` fallback, and ID-only job/annotation handlers have no caller-to-record check. Predictable or discovered record IDs can therefore cross the intended account boundary if these routes are exposed as a multi-user service.
+
+### 10.3 Required remediation before public multi-user use
+
+1. Make authenticated principal resolution mandatory on every private analysis/job route when multi-user mode is active; fail closed with 401 when absent rather than falling back to global reads.
+2. Add an owner identity to analysis-job creation and persisted job rows; propagate it through worker completion to the resulting analysis.
+3. Scope job polling, annotations, analysis detail, listing, and all comparison queries by the authenticated owner.
+4. Validate ownership for every parent/child relationship and every referenced ID; deny mixed-owner comparisons and links.
+5. Preserve any intentional single-workspace prototype behavior only behind an explicit non-public deployment mode, not as a fallback in a public multi-user configuration.
+6. Add tests for anonymous denial, owner-positive access, cross-owner 404/403, cross-owner compare denial, job polling denial, annotation update denial, and worker result ownership propagation.
+
+### 10.4 Release decision
+
+**HOLD remains in force.** No authorization code was changed in this audit update. Do not enable public multi-user mode, live OAuth, merge to `main`, or deploy Production until the remediation and two-user regression suite pass.
