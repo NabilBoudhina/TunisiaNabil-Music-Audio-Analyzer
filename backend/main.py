@@ -1251,7 +1251,7 @@ def youtube_benchmark_report_csv(set_id:int):
 
 # --- V1.2.0 · Paid YouTube campaign research (separate from Studio snapshots) ---
 @app.post('/api/youtube-ads/import-csv')
-def import_youtube_ads_csv(file:UploadFile=File(...)):
+def import_youtube_ads_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a Google Ads campaign CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1259,32 +1259,44 @@ def import_youtube_ads_csv(file:UploadFile=File(...)):
     try: rows=parse_ads_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    saved=[]; now=datetime.now(timezone.utc).isoformat()
+    owner=_request_owner(request); saved=[]; now=datetime.now(timezone.utc).isoformat()
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for item in rows:
             c.execute("""INSERT INTO youtube_ad_campaign_daily
-              (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+              (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
               ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
               campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,
               cost=excluded.cost,currency_code=excluded.currency_code,video_views=excluded.video_views,
-              conversions=excluded.conversions,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now))
+              conversions=excluded.conversions,source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_ad_campaign_daily.owner_user_id=excluded.owner_user_id""",
+              (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now,owner))
             saved.append(item)
     return {'imported':len(saved),'campaign_ids':sorted({x['campaign_id'] for x in saved}),
       'source_file_name':file.filename,'source':'researcher_supplied_paid_campaign_export',
       'note':'Paid campaign rows are stored separately from YouTube Studio snapshots. Cost is retained in the supplied currency; no currency conversion is performed.'}
 
 @app.get('/api/youtube-ads/campaigns')
-def list_youtube_ad_campaigns():
+def list_youtube_ad_campaigns(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT campaign_id,MAX(campaign_name) AS campaign_name,COUNT(*) AS daily_rows,
-          MIN(report_date) AS first_date,MAX(report_date) AS last_date,COUNT(DISTINCT currency_code) AS currencies
-          FROM youtube_ad_campaign_daily GROUP BY campaign_id ORDER BY campaign_name,campaign_id""").fetchall()
+        query="""SELECT campaign_id,MAX(campaign_name) AS campaign_name,COUNT(*) AS daily_rows,
+          MIN(report_date) AS first_date,MAX(report_date) AS last_date,COUNT(DISTINCT currency_code) AS currencies FROM youtube_ad_campaign_daily"""
+        args=()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' WHERE owner_user_id=?'; args=(owner,)
+        rows=c.execute(query+' GROUP BY campaign_id ORDER BY campaign_name,campaign_id',args).fetchall()
     return [dict(x) for x in rows]
 
 @app.post('/api/youtube-ads/campaigns/{campaign_id}/phase-report')
-def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
+def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict,request:Request=None):
     phases=payload.get('phases')
     if not isinstance(phases,dict) or 'during' not in phases or not ({'pre','post'} & set(phases)):
         raise HTTPException(400,"phases must include 'during' and at least one of 'pre' or 'post'")
@@ -1303,9 +1315,15 @@ def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
     for left,right in zip(ordered,ordered[1:]):
         if right[0]<=left[1]: raise HTTPException(400,'Phase date ranges must not overlap')
     video_id=str(payload.get('video_id') or '').strip()
+    owner=_request_owner(request)
     with conn() as c:
         query='SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=?'; args=[campaign_id]
         if video_id: query+=' AND video_id=?'; args.append(video_id)
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND owner_user_id=?'; args.append(owner)
         rows=[dict(x) for x in c.execute(query+' ORDER BY report_date',args).fetchall()]
     if not rows: raise HTTPException(404,'No imported daily rows found for this campaign/video')
     phase_data={k:aggregate_phase(rows,v['start_date'],v['end_date']) for k,v in normalized.items()}
@@ -1332,9 +1350,16 @@ def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
         'Missing days are not treated as zero; days_with_data counts dates represented in the imported file.' ]}
 
 @app.get('/api/youtube-ads/campaigns/{campaign_id}/daily.csv')
-def youtube_ad_campaign_daily_csv(campaign_id:str):
+def youtube_ad_campaign_daily_csv(campaign_id:str,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute('SELECT campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name FROM youtube_ad_campaign_daily WHERE campaign_id=? ORDER BY report_date',(campaign_id,)).fetchall()
+        query='SELECT campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name FROM youtube_ad_campaign_daily WHERE campaign_id=?'; args=[campaign_id]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND owner_user_id=?'; args.append(owner)
+        rows=c.execute(query+' ORDER BY report_date',args).fetchall()
     if not rows: raise HTTPException(404,'Campaign not found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
