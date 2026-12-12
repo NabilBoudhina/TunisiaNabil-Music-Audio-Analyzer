@@ -1,10 +1,10 @@
-# TunisiaNabil Music Audio Analyzer v1.4.0 — YouTube Audience Retention Research
+# TunisiaNabil Music Audio Analyzer v1.6.1 — Audio, Musicology & YouTube Research
 
 Research-oriented local web application for analyzing and comparing music files. This release continues the v0.2 codebase and retains the original core analysis, SQLite history and Excel export while adding advanced feature extraction and comparison.
 
 ## Features
 - MP3, WAV, FLAC, OGG and M4A upload; batch analysis up to 12 files.
-- Core v0.2: sample peak, 4x true-peak estimate, RMS, crest factor, integrated LUFS, approximate LRA, Welch frequency-band energy, spectral centroid/bandwidth/rolloff/flatness and stereo correlation/Mid-Side indicators.
+- Core v0.2: sample peak, 16x polyphase true-peak estimate, RMS, crest factor, integrated LUFS, EBU Tech 3342-style LRA, Welch frequency-band energy, spectral centroid/bandwidth/rolloff/flatness and stereo correlation/Mid-Side indicators.
 - Advanced: harmonic CQT chroma, indicative major/minor key profile, Tonnetz, beat tracking, half/double tempo candidates, onset count/density, tempogram summary, spectral contrast, MFCC summaries, HPSS energy indicators and candidate structural novelty boundaries.
 - Reference vs experimental comparison with per-domain descriptive cosine similarity and raw/symmetric metric differences.
 - SQLite analysis library, user section-label annotation API, Excel export with core/frequency/advanced sheets.
@@ -60,10 +60,14 @@ For LAN access, use `--host 0.0.0.0` and connect only on a trusted private netwo
 - `GET /api/youtube-ads/campaigns/{campaign_id}/daily.csv`
 - `GET /api/export.xlsx`
 
+## Independent audio measurement validation
+
+The project documents a reproducible comparison protocol using FFmpeg's open-source EBU R128 `ebur128` filter as an independent reference for Integrated Loudness, LRA and peak-related measurements. It requires identical source files, native sample-rate preservation, SHA-256 provenance and version recording. This is separate from the frozen external instrument-classification test. See `docs/INDEPENDENT_AUDIO_MEASUREMENT_VALIDATION_V1_6_1.md`.
+
 ## Scientific interpretation and limitations
 - Measurements are descriptive, not ratings of artistic quality.
-- 4x oversampled true peak is an estimate and may differ from standards-compliant meters and codec-dependent inter-sample peaks.
-- LRA remains explicitly approximate; it is not a certified EBU Tech 3342 implementation.
+- 16x polyphase true peak is a high-resolution estimate, not a claim of bit-exact certification; results can differ from other implementations and codec-dependent inter-sample peaks.
+- LRA is calculated using the project's EBU Tech 3342-style short-term loudness, gating and percentile procedure; independent validation and documented limitations remain necessary.
 - Frequency-band energy is relative spectral energy, not an EQ curve.
 - Key estimate uses 12-tone major/minor templates. Tunisian maqam/modal, microtonal, modulating or densely arranged music may not fit these templates; verify by ear and score/transcription.
 - BPM can be half/double time. Verify the beat grid.
