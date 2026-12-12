@@ -1,82 +1,97 @@
 # TNMAA Participation and Pricing Model — V1.6.0
 
-## Purpose
+## Purpose and approval status
 
-Define three participation paths for TNMAA: Trial, Student, and Professional. This is a product and entitlement proposal, not an active billing integration. No user is charged by this document and no payment provider is configured.
+The following commercial structure and price points are approved as the proposed TNMAA launch prices. They are product decisions, not an active billing integration. No user is charged by this document and no payment provider is configured. Prices are fixed display prices in USD and EUR; they are not daily currency conversions.
 
-## Plans
+## Approved plans and prices
 
-| Plan | Intended audience | Commercial model | Proposed access |
-|---|---|---|---|
-| Trial | First-time visitors evaluating TNMAA | Free, time-limited or usage-limited trial (duration and quota TBD) | Guided access to core audio analysis, a small number of analyses, and sample/demo reports. No bulk processing, advanced exports, or persistent private workspace until account isolation is implemented. |
-| Student | University/conservatory students and academic researchers | Reduced educational price; monthly and annual options may be offered | Core analysis, individual song comparison, research-oriented reports, and a modest project quota. Student status verification required; institution and acceptable proof method TBD. |
-| Professional | Producers, sound engineers, studios, labels, and music professionals | Standard paid subscription; monthly and annual options | Higher analysis and storage quotas, batch comparison, advanced technical reports, project history, and professional export features, subject to available infrastructure and rights. |
+| Plan | Monthly USD | Monthly EUR | Annual USD | Annual EUR | Audience |
+|---|---:|---:|---:|---:|---|
+| Trial | Free | Free | Free | Free | First-time visitors evaluating TNMAA |
+| Student | $4.99 | €4.49 | $49.99 | €44.99 | University/conservatory students and academic researchers |
+| Professional | $15.99 | €14.99 | $159.99 | €149.99 | Producers, sound engineers, studios, labels, and music professionals |
 
-## Entitlements and limits
+Annual prices are paid once per year. They are discounted compared with twelve monthly payments. Display the selected currency consistently at checkout and in invoices; do not silently convert or change a user's agreed subscription price mid-term.
 
-Do not publish numerical quotas until load testing and the hosting/storage model establish safe limits. Entitlements should be server-enforced, not only hidden or disabled in the frontend.
+## Proposed plan access and quotas
 
-Each plan should eventually define:
-- max_projects
-- max_analyses_per_period
-- max_file_size_mb
-- max_audio_duration_minutes
-- max_batch_files
-- max_concurrent_jobs
-- retention_days
-- feature flags for batch comparison, advanced reports, exports, and source separation
+### Trial — Free
+- Seven-day trial, no bank card required to start.
+- Three audio analyses during the trial.
+- Basic indicators: Integrated LUFS, RMS, True Peak, and LRA.
+- One reference-song comparison.
+- Limited sample/demo report.
+- No bulk processing or advanced exports.
 
-Limits must be configurable and versioned. The Trial plan should not expose private multi-user data or bypass authentication. Student and Professional accounts must have the same privacy and ownership protections.
+### Student
+- 30 audio analyses per billing month (proposed quota; validate under load before activation).
+- Core audio analysis and song comparison.
+- Research-oriented reports and PDF/CSV export.
+- Musicological/research features that are available in the deployed product.
+- Student status verification required; institution and acceptable proof method to be defined.
+
+### Professional
+- 120 audio analyses per billing month (proposed quota; validate under load before activation).
+- Batch comparison against one reference song, subject to tested limits.
+- Advanced technical reports and available loudness, frequency, dynamics, and stereo analysis features.
+- Project history and data export, subject to storage and rights constraints.
+- Priority job scheduling only if the hosting infrastructure can safely support it.
+
+Numerical paid-plan quotas and feature entitlements are proposed launch targets, not yet enabled backend limits. Do not advertise or enforce them until they are implemented server-side and validated with load/resource tests. File-size, duration, batch-size, concurrency, and retention limits must be set from measured infrastructure capacity rather than guessed.
+
+## Currency and checkout
+
+- Initial international display currencies: USD and EUR.
+- Let the customer select the currency before checkout; keep that currency for the subscription term where the payment provider supports it.
+- A Tunisia-local TND price list may be added as a separate market decision; do not derive it automatically from USD/EUR without an approved local price.
+- Before selecting a provider, confirm Tunisia-based merchant eligibility, settlement currency, support for international cards and recurring payments, fees, refunds, invoices/tax handling, webhook signatures, and compliance.
+- Provider remains undecided until merchant eligibility and terms are confirmed.
 
 ## Participation and payment lifecycle
 
 1. Visitor chooses Trial, Student, or Professional.
 2. User creates and verifies an account before private uploads or saved work are enabled.
-3. Student applications enter a pending-verification state; access to the discounted tier is granted only after review.
-4. Paid plans move through pending_payment, active, past_due, cancelled, and expired states.
-5. Payment confirmation must come from a verified provider webhook. Never trust a browser redirect or a client-submitted paid=true flag.
-6. Store provider customer/subscription references and transaction status only; do not store card numbers or CVV.
-7. Provide invoices/receipts, renewal/cancellation terms, refund policy, and clear renewal pricing before accepting payment.
-8. Preserve access to account export and define a retention/deletion policy after cancellation.
-
-## Payment provider decision
-
-Provider is intentionally undecided. Before implementation, compare providers for Tunisia-based merchant eligibility, supported settlement currency, international cards, recurring subscriptions, fees, tax/invoice requirements, webhook signatures, refunds, and compliance. Do not integrate a provider until the merchant account and legal/payment terms are confirmed.
+3. Trial starts without a card; enforce the seven-day and three-analysis limits on the server.
+4. Student applications enter pending verification; discounted access is granted only after review.
+5. Paid plans move through pending_payment, active, past_due, cancelled, and expired states.
+6. Activate or renew a paid entitlement only after a verified payment-provider webhook. Never trust a browser redirect or a client-submitted paid=true flag.
+7. Store provider customer/subscription references and transaction status only; do not store card numbers or CVV.
+8. Present renewal price, billing interval, cancellation terms, refund policy, and receipts/invoices clearly before payment.
+9. Define account export and data retention/deletion behavior after cancellation.
 
 ## Security and release dependencies
 
 TNMAA's current V1.6.0 security review identifies missing authentication and per-user ownership checks across API route groups. Therefore:
 - Do not activate paid subscriptions or accept real payments until identity, session security, and owner-scoped authorization are implemented and tested.
 - Do not treat a plan label as an authorization boundary.
-- Enforce quotas in backend endpoints and background workers.
+- Enforce plan entitlements and quotas in backend endpoints and background workers, not only in the frontend.
 - Ensure analysis jobs, reports, exports, uploaded files, and project records inherit the authenticated owner.
 - Add two-user tests proving that one account cannot read, modify, export, or download another account's data.
 - Keep legacy records unassigned until an explicit, audited ownership process exists.
 - Use verified payment webhooks and idempotent event handling before activating entitlements.
+- Do not promise persistent storage or unlimited processing while the current hosting tier has ephemeral storage and constrained memory.
 
 ## Decisions still required
 
-The following are deliberately left open rather than invented:
-- Trial duration and exact usage quota.
-- Student discount percentage, eligibility rules, and verification workflow.
-- Professional monthly and annual prices.
-- Currency display and settlement currency.
-- Whether student/professional plans have monthly and annual billing.
+- Student eligibility criteria, verification evidence, and review workflow.
+- Whether annual subscriptions are billed upfront or via an installment arrangement (default proposal: billed upfront once per year).
 - Payment provider and merchant account.
-- Refund, cancellation, tax, and invoice terms.
-- Final quotas for projects, audio duration, file size, batch size, and job concurrency.
+- Local TND price list, if needed.
+- Tax, invoice, refund, cancellation, and renewal terms.
+- Final file-size, duration, batch-size, concurrency, storage, and retention limits.
+- Which advanced features are stable enough to include in the Professional tier at launch.
 
 ## Recommended implementation sequence
 
-1. Approve plan definitions and commercial values.
-2. Complete authentication and account/data isolation.
-3. Add a server-side plan and entitlement model with safe defaults.
-4. Enforce quotas in upload, analysis, batch, export, and worker paths.
-5. Implement student verification and an admin review audit trail.
-6. Integrate one payment provider in test mode; validate signed webhooks and idempotency.
-7. Run authorization, quota, cancellation, renewal, refund, and failure-path tests.
-8. Enable live billing only after the security and operational release gates pass.
+1. Implement authentication and account/data isolation.
+2. Add a server-side plan and entitlement model with safe defaults.
+3. Enforce quotas in upload, analysis, batch, export, and worker paths; test resource limits.
+4. Implement student verification and an admin review audit trail.
+5. Select an eligible payment provider and integrate in test mode; validate signed webhooks and idempotency.
+6. Run authorization, quota, trial-expiry, cancellation, renewal, refund, and payment-failure tests.
+7. Enable live billing only after the security and operational release gates pass.
 
 ## Current release status
 
-**Proposal only.** No prices are published, no payment provider is connected, no payment is collected, and no plan currently grants extra API permissions. Production remains unchanged.
+**Approved pricing proposal; implementation pending.** The prices above are the agreed proposed launch prices, but no payment provider is connected, no payment is collected, and no plan currently grants extra API permissions. Production remains unchanged.
