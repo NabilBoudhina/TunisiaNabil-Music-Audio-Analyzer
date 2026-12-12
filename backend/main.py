@@ -1088,37 +1088,63 @@ def link_benchmark_analysis(track_id:int,payload:dict,request:Request=None):
 # --- V1.1.0 · YouTube Studio metric snapshots and descriptive association ---
 _YT_FIELDS = ('views','impressions','impressions_ctr_pct','watch_time_hours','average_view_duration_seconds','average_percentage_viewed','likes','comments','shares','subscribers_gained')
 
-def _save_youtube_snapshot(item, source='manual', filename='', notes=''):
+def _save_youtube_snapshot(item, source='manual', filename='', notes='', owner_user_id=None):
     now=datetime.now(timezone.utc).isoformat()
     with conn() as c:
-        if item.get('benchmark_track_id') is not None:
+        if owner_user_id:
+            from .ownership import require_owner_column, require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+            try:
+                require_owner_column(c,'youtube_videos')
+                require_owner_column(c,'youtube_metric_snapshots')
+                if item.get('benchmark_track_id') is not None:
+                    require_owned_record(c,'benchmark_tracks',item['benchmark_track_id'],owner_user_id)
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            except OwnedResourceNotFound:
+                raise HTTPException(404,'Benchmark track not found')
+        elif item.get('benchmark_track_id') is not None:
             if not c.execute('SELECT id FROM benchmark_tracks WHERE id=?',(item['benchmark_track_id'],)).fetchone():
                 raise HTTPException(404,'Benchmark track not found')
-        existing=c.execute('SELECT id,benchmark_track_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
+        existing=c.execute('SELECT id,benchmark_track_id,owner_user_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
         if existing:
+            if owner_user_id and existing['owner_user_id'] != owner_user_id:
+                raise HTTPException(404,'YouTube video not found')
             track_id=item.get('benchmark_track_id') if item.get('benchmark_track_id') is not None else existing['benchmark_track_id']
-            try: c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=?',(track_id,item.get('video_title') or '',now,item['video_id']))
-            except sqlite3.IntegrityError: raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
+            try:
+                if owner_user_id:
+                    c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=? AND owner_user_id=?',(track_id,item.get('video_title') or '',now,item['video_id'],owner_user_id))
+                else:
+                    c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=?',(track_id,item.get('video_title') or '',now,item['video_id']))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
         else:
-            try: c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at) VALUES(?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now))
-            except sqlite3.IntegrityError: raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
+            try:
+                if owner_user_id:
+                    c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now,owner_user_id))
+                else:
+                    c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at) VALUES(?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
         columns=','.join(_YT_FIELDS); values=','.join('?' for _ in _YT_FIELDS)
         params=[item.get(k) for k in _YT_FIELDS]
-        c.execute(f"""INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at)
-            VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET
-            {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,
-            source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at""",
-            [item['video_id'],item['snapshot_date'],*params,source,filename,notes,now])
-        return dict(c.execute('SELECT * FROM youtube_metric_snapshots WHERE video_id=? AND snapshot_date=?',(item['video_id'],item['snapshot_date'])).fetchone())
+        if owner_user_id:
+            c.execute(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at,owner_user_id) VALUES(?,?,{values},?,?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at WHERE youtube_metric_snapshots.owner_user_id=excluded.owner_user_id',[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now,owner_user_id])
+        else:
+            c.execute(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at) VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at',[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now])
+        query='SELECT * FROM youtube_metric_snapshots WHERE video_id=? AND snapshot_date=?'; args=[item['video_id'],item['snapshot_date']]
+        if owner_user_id: query+=' AND owner_user_id=?'; args.append(owner_user_id)
+        row=c.execute(query,args).fetchone()
+        if row is None: raise HTTPException(404,'YouTube snapshot not found')
+        return dict(row)
 
 @app.post('/api/youtube/snapshots')
-def create_youtube_snapshot(payload:dict):
+def create_youtube_snapshot(payload:dict,request:Request):
     try: item=normalize_snapshot(payload)
     except ValueError as exc: raise HTTPException(400,str(exc))
-    return _save_youtube_snapshot(item,notes=str(payload.get('notes') or '')[:4000])
+    return _save_youtube_snapshot(item,notes=str(payload.get('notes') or '')[:4000],owner_user_id=_request_owner(request))
 
 @app.post('/api/youtube/import-csv')
-def import_youtube_csv(file:UploadFile=File(...)):
+def import_youtube_csv(request:Request,file:UploadFile=File(...)):
     if not file.filename or not file.filename.lower().endswith('.csv'): raise HTTPException(400,'Upload a CSV file exported from YouTube Studio')
     raw=file.file.read(5*1024*1024+1)
     if len(raw)>5*1024*1024: raise HTTPException(413,'CSV file exceeds 5 MB')
@@ -1133,7 +1159,7 @@ def import_youtube_csv(file:UploadFile=File(...)):
                 conflict=c.execute('SELECT video_id FROM youtube_videos WHERE benchmark_track_id=? AND video_id<>?',(track_id,item['video_id'])).fetchone()
                 if conflict: raise HTTPException(409,f'Benchmark track {track_id} is already linked to another video')
     imported=[]
-    for item in rows: imported.append(_save_youtube_snapshot(item,source='youtube_studio_csv',filename=file.filename))
+    for item in rows: imported.append(_save_youtube_snapshot(item,source='youtube_studio_csv',filename=file.filename,owner_user_id=_request_owner(request)))
     return {'imported':len(imported),'source_file_name':file.filename,'snapshots':imported,
             'note':'Imported values are researcher-provided YouTube Studio exports; cumulative snapshots must not be summed.'}
 
