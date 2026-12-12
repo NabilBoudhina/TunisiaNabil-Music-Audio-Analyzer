@@ -160,3 +160,61 @@ def test_authenticated_benchmark_link_fails_closed_without_owner_schema(monkeypa
         main.link_benchmark_analysis(10, {"analysis_id": 1}, request)
     assert exc.value.status_code == 503
     connection.close()
+
+
+def test_youtube_snapshot_persistence_is_owner_scoped(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE analyses (id INTEGER PRIMARY KEY, created_at TEXT, file_name TEXT, result_json TEXT)"
+    )
+    connection.execute(
+        "CREATE TABLE benchmark_tracks (id INTEGER PRIMARY KEY, benchmark_set_id INTEGER, year INTEGER, title TEXT, role TEXT)"
+    )
+    connection.execute(
+        """CREATE TABLE youtube_videos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL UNIQUE,
+            benchmark_track_id INTEGER UNIQUE, video_title TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE youtube_metric_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, video_id TEXT NOT NULL,
+            snapshot_date TEXT NOT NULL, views REAL, impressions REAL,
+            impressions_ctr_pct REAL, watch_time_hours REAL,
+            average_view_duration_seconds REAL, average_percentage_viewed REAL,
+            likes REAL, comments REAL, shares REAL, subscribers_gained REAL,
+            data_source TEXT NOT NULL DEFAULT 'manual',
+            source_file_name TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, UNIQUE(video_id,snapshot_date)
+        )"""
+    )
+    upgrade(connection)
+    for user_id, subject in (("u1", "s1"), ("u2", "s2")):
+        connection.execute(
+            """INSERT INTO users
+               (id, oidc_issuer, google_sub, email, email_verified, status, created_at, updated_at)
+               VALUES(?, 'https://accounts.google.com', ?, '', 1, 'active', 't', 't')""",
+            (user_id, subject),
+        )
+    connection.execute(
+        "INSERT INTO benchmark_tracks(id,benchmark_set_id,year,title,role,owner_user_id) VALUES(10,1,2025,'Mine','experimental','u1')"
+    )
+    connection.commit()
+    monkeypatch.setattr(main, "conn", lambda: connection)
+    from backend.youtube_analytics import normalize_snapshot
+    item = normalize_snapshot({
+        "video_id": "AbCdEf12345", "snapshot_date": "2026-12-12",
+        "views": 120, "impressions": 200, "benchmark_track_id": 10,
+    })
+    saved = main._save_youtube_snapshot(item, owner_user_id="u1")
+    assert saved["owner_user_id"] == "u1"
+
+    with pytest.raises(main.HTTPException) as exc:
+        main._save_youtube_snapshot(item, owner_user_id="u2")
+    assert exc.value.status_code == 404
+    assert connection.execute(
+        "SELECT COUNT(*) FROM youtube_metric_snapshots WHERE owner_user_id='u1'"
+    ).fetchone()[0] == 1
+    connection.close()
