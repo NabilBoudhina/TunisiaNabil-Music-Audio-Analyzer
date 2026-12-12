@@ -1189,7 +1189,7 @@ def list_youtube_videos(request:Request):
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube/benchmarks/{set_id}/report')
-def youtube_benchmark_report(set_id:int,request:Request):
+def youtube_benchmark_report(set_id:int,request:Request=None):
     audio=_benchmark_report(set_id)
     owner=_request_owner(request)
     with conn() as c:
