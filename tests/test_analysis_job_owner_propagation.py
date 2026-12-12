@@ -32,7 +32,7 @@ def test_worker_finalization_propagates_job_owner(tmp_path, monkeypatch):
             "INSERT INTO analysis_jobs(id,status,result_analysis_id,fencing_token,owner_user_id) "
             "VALUES('job-1','running',NULL,7,'user-1')"
         )
-    analysis_id = worker.finalize("job-1", "song.mp3", {"ok": True}, 7)
+    analysis_id = worker.finalize("job-1", "song.mp3", {"ok": True}, 7, "user-1")
     with sqlite3.connect(database) as connection:
         row = connection.execute(
             "SELECT owner_user_id FROM analyses WHERE id=?", (analysis_id,)
