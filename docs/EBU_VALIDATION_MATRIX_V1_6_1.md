@@ -16,13 +16,16 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 |---|---:|---|---|
 | Tech 3342 | Synthetic LRA cases 1–4 | Four generated 48 kHz stereo tone sequences; expected 10, 5, 20 and 15 LU; ±1 LU assertions | Automated tests present |
 | Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
+| Tech 3341 | Integrated loudness cases 7–8 | The standard separately specifies authentic stereo NLR/WLR programme segments; expected integrated loudness is −23.0 LUFS and 0.0 LU offset for each. No dedicated authentic-fixture measurement has yet been recorded in TNMAA | NOT RUN; add explicit Integrated Loudness fixture validation |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
 | Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. EBU states that the minimum-requirements test signals are available as downloadable 48 kHz files; TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT IMPLEMENTED / NOT VALIDATED |
-| Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive (70 audio files; 87.4 MB) has not been imported into this repository | Blocked: official archive required |
+| Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive contains 70 audio files (87.4 MB); not imported or inspected by TNMAA | Blocked: obtain official archive |
 
 ## 3. What the current CI result proves
 
-The current branch-head commit `23d2c40a6d5127fa88877fde00732f28466a74c2` completed GitHub Actions run #49002853845 with **258 passed, 0 failed, 6 warnings** in 20.37 seconds. The source-package workflow #49002853798 also succeeded on the same commit. The six warnings include dependency/API deprecations; they do not represent failed tests. This CI result verifies the automated test suite on the current commit, including fixture-input guards and LRA input checks. It does not establish that the missing official programme fixtures or Tech 3341 cases 20–23 pass.
+The current branch-head commit `23d2c40a6d5127fa88877fde00732f28466a74c2` completed GitHub Actions run #49002853845 with **258 passed, 0 failed, 6 warnings** in 20.37 seconds. The source-package workflow #49002853798 also succeeded on the same commit. The six warnings include dependency/API deprecations; they do not represent failed tests. This CI result verifies the automated test suite on that commit, including fixture-input guards and LRA input checks. It does not establish that missing official programme fixtures or Tech 3341 cases 7–8 and 20–23 pass.
+
+The documentation-only commit `75df3aa349f409d8663bb334c913bd3809225f4d` has source-package workflow #49003098224 succeeded; the full test workflow #49003098136 was still in progress at the time of this update.
 
 ## 4. Known implementation qualifications
 
@@ -36,7 +39,8 @@ The current branch-head commit `23d2c40a6d5127fa88877fde00732f28466a74c2` comple
 - Obtain and unpack the official EBU Loudness Test Set v5.0 under a locally ignored test-data directory; do not commit the 87.4 MB archive or redistribute it.
 - Record archive provenance, extracted filenames, SHA-256 hashes, sample rates and channel layouts.
 - Map official Tech 3341/3342 fixtures to their expected measurements and tolerances using the accompanying EBU documentation.
-- Obtain the official EBU minimum-requirements test-signal files (Tech 3341 states these are available as downloadable 48 kHz signals), identify the four case 20–23 files, and run the existing validator against them. Preserve original bytes and record file names, SHA-256, sample rate, channel count, duration, measured dBTP, signed error and tolerance. Do not substitute locally synthesized candidates for the official fixtures. If the official files cannot be obtained, keep all four cases NOT RUN.
+- Add a dedicated Tech 3341 authentic-programme integrated-loudness fixture runner for cases 7–8; validate stereo, record hashes and metadata, measure integrated LUFS and offset from −23.0 LUFS, and report signed error and the ±0.1 LU tolerance. Keep cases NOT RUN until official audio is obtained.
+- Obtain the official EBU minimum-requirements test-signal files (Tech 3341 states these are available as downloadable 48 kHz files), identify the four case 20–23 files, and run the existing validator against them. Preserve original bytes and record file names, SHA-256, sample rate, channel count, duration, measured dBTP, signed error and tolerance. Do not substitute locally synthesized candidates for the official fixtures. If the official files cannot be obtained, keep all four cases NOT RUN.
 - Supply official NLR/WLR WAVs to `scripts/validate_ebu_lra_programmes.py` and publish per-case measured value, expected value, signed error, tolerance, PASS/FAIL or NOT RUN.
 - Run the same original research corpus through TNMAA and an independent reference tool with native sample rates and source hashes preserved.
 - Re-run the full CI suite after each code change.
@@ -53,4 +57,4 @@ The current branch-head commit `23d2c40a6d5127fa88877fde00732f28466a74c2` comple
 
 - EBU Tech 3341 v4: https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3341.pdf
 - EBU Tech 3342 v4: https://tech.ebu.ch/files/live/sites/tech/files/shared/tech/tech3342.pdf
-- EBU Loudness Test Set v5.0: https://tech.ebu.ch/files/live/sites/tech/files/shared/testmaterial/ebu-loudness-test-setv05.zip
+- EBU Loudness Test Set v5.0: https://tech.ebu.ch/publications/ebu_loudness_test_set
