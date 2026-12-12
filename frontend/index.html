@@ -141,10 +141,12 @@ document.addEventListener('DOMContentLoaded',()=>{
   panel.className='panel youtube-optional-panel';
   panel.innerHTML='<div class="head"><div><p class="eyebrow">OPTIONAL MODULE</p><h2>تحليل YouTube — خيار إضافي</h2><p>يعمل التحليل الصوتي والموسيقي كاملاً دون الحاجة إلى YouTube. افتح هذا القسم فقط إذا أردت إضافة بيانات الفيديو أو القناة وتحليل الأداء الرقمي.</p></div><span class="tag">OPTIONAL · INDEPENDENT</span></div><details class="youtube-optional-details" open><summary>فتح أدوات YouTube وتحليل بياناته</summary><div class="youtube-optional-content"></div></details>';
   const content=panel.querySelector('.youtube-optional-content');
+  const benchmark=main.querySelector('.benchmark-box');
   ['.audio-youtube-import','.youtube-tools','.youtube-ads-tools','.youtube-impact-tools','.youtube-retention-tools'].forEach(selector=>{
     const node=main.querySelector(selector);
     if(node) content.appendChild(node);
   });
+  if(benchmark) content.insertBefore(benchmark,content.firstChild);
   if(footer) main.insertBefore(panel,footer); else main.appendChild(panel);
 })();
 </script></body></html>
