@@ -109,3 +109,27 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 
 /* Music-first layout: YouTube is a separate, optional final module. */
 .youtube-optional-panel{margin-top:1.5rem}.youtube-optional-details{border:1px solid var(--line,#34445c);border-radius:14px;padding:1rem;background:rgba(255,255,255,.02)}.youtube-optional-details>summary{cursor:pointer;font-weight:700;padding:.35rem;list-style-position:inside}.youtube-optional-content{display:grid;gap:1rem;margin-top:1rem}.youtube-optional-content>.audio-youtube-import,.youtube-optional-content>.youtube-tools,.youtube-optional-content>.youtube-ads-tools,.youtube-optional-content>.youtube-impact-tools,.youtube-optional-content>.youtube-retention-tools{margin-top:0}
+
+/* Locale-aware alignment: numeric values follow the active interface direction. */
+[dir="rtl"] input[type="number"],
+[dir="rtl"] input[inputmode="numeric"],
+[dir="rtl"] input[inputmode="decimal"],
+[dir="rtl"] .metric strong,
+[dir="rtl"] .score-number,
+[dir="rtl"] .numeric-value,
+[dir="rtl"] output {
+  direction: rtl;
+  text-align: right;
+  unicode-bidi: isolate;
+}
+[dir="ltr"] input[type="number"],
+[dir="ltr"] input[inputmode="numeric"],
+[dir="ltr"] input[inputmode="decimal"],
+[dir="ltr"] .metric strong,
+[dir="ltr"] .score-number,
+[dir="ltr"] .numeric-value,
+[dir="ltr"] output {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
