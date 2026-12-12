@@ -956,7 +956,15 @@ Object.assign(T.en,{
  relativeCompareValue:'Measured value',
  relativeCompareDelta:'Difference from reference',
  relativeCompareMissing:'Not measured',
- relativeCompareNoReference:'No reference selected'
+ relativeCompareNoReference:'No reference selected',
+ relativeCompareReferencePrefix:"Reference work: ",
+ relativeCompareTrackLabel:"Musical work",
+ relativeCompareDisclaimer:"Differences are not a ranking or artistic quality score. Displaying an EBU value does not mean TNMAA is certified as compliant.",
+ relativeCompareMustIncludeReference:"The reference work must be included in the selected works.",
+ relativeCompareTracksLabel:"Works to compare (up to 28)",
+ relativeCompareTracksHint:"Select one or more works. Selection order does not indicate quality ranking.",
+ relativeCompareReferenceLabel:"Reference work (optional)",
+ relativeCompareReferenceHint:"Selecting a reference calculates numerical differences only; it does not identify a best work."
 });
 Object.assign(T.fr,{
  relativeCompareTitle:'Comparaison musicale relative',
@@ -970,7 +978,15 @@ Object.assign(T.fr,{
  relativeCompareValue:'Valeur mesurée',
  relativeCompareDelta:'Écart par rapport à la référence',
  relativeCompareMissing:'Non mesuré',
- relativeCompareNoReference:'Aucune référence sélectionnée'
+ relativeCompareNoReference:'Aucune référence sélectionnée',
+ relativeCompareReferencePrefix:"Œuvre de référence : ",
+ relativeCompareTrackLabel:"Œuvre musicale",
+ relativeCompareDisclaimer:"Les écarts ne constituent ni un classement ni une note de qualité artistique. L’affichage d’une valeur EBU ne signifie pas que TNMAA est certifié conforme.",
+ relativeCompareMustIncludeReference:"L’œuvre de référence doit faire partie des œuvres sélectionnées.",
+ relativeCompareTracksLabel:"Œuvres à comparer (jusqu’à 28)",
+ relativeCompareTracksHint:"Sélectionnez une ou plusieurs œuvres. L’ordre de sélection ne représente pas un classement qualitatif.",
+ relativeCompareReferenceLabel:"Œuvre de référence (facultatif)",
+ relativeCompareReferenceHint:"Le choix d’une référence calcule uniquement des écarts numériques ; il ne désigne pas la meilleure œuvre."
 });
 Object.assign(T.ar,{
  relativeCompareTitle:'المقارنة الموسيقية النسبية',
@@ -984,7 +1000,15 @@ Object.assign(T.ar,{
  relativeCompareValue:'القيمة المقاسة',
  relativeCompareDelta:'الفرق عن العمل المرجعي',
  relativeCompareMissing:'لم يُقَس',
- relativeCompareNoReference:'دون عمل مرجعي'
+ relativeCompareNoReference:'دون عمل مرجعي',
+ relativeCompareReferencePrefix:"العمل المرجعي: ",
+ relativeCompareTrackLabel:"العمل الموسيقي",
+ relativeCompareDisclaimer:"لا تمثل الفروق ترتيباً أو تقييماً للجودة الفنية. كما أن عرض قيمة EBU لا يعني أن TNMAA حصل على شهادة مطابقة.",
+ relativeCompareMustIncludeReference:"يجب أن يكون العمل المرجعي ضمن الأعمال المختارة.",
+ relativeCompareTracksLabel:"الأعمال المراد مقارنتها (حتى 28 عملاً)",
+ relativeCompareTracksHint:"يمكنك اختيار عمل واحد أو عدة أعمال. ترتيب الاختيار في القائمة لا يعني ترتيباً في الجودة.",
+ relativeCompareReferenceLabel:"العمل المرجعي (اختياري)",
+ relativeCompareReferenceHint:"اختيار مرجع يحسب الفروق الرقمية فقط، ولا يحدد العمل الأفضل."
 });
 setLang(lang.value);
 
@@ -1031,14 +1055,14 @@ function renderRelativeComparison(data){
  const host=$('relativeComparisonResult');host.innerHTML='';
  const note=relativeText('p',data.notice||msg('relativeCompareNotice'),'dashboard-note');host.append(note);
  const selectedReference=data.reference_track_id;
- const heading=selectedReference===null?msg('relativeCompareNoReference'):'العمل المرجعي: '+(data.tracks.find(t=>t.id===selectedReference)?.title||'#'+selectedReference);
+ const heading=selectedReference===null?msg('relativeCompareNoReference'):msg('relativeCompareReferencePrefix')+(data.tracks.find(t=>t.id===selectedReference)?.title||'#'+selectedReference);
  host.append(relativeText('p',heading,'field-hint'));
  (data.metrics||[]).forEach(metric=>{
   const section=document.createElement('section');section.className='relative-metric';
   section.append(relativeText('h3',(relativeMetricLabels[metric.metric]||metric.metric)+' · '+metric.unit));
   const table=document.createElement('table');table.className='relative-comparison-table';
   const thead=document.createElement('thead'),headRow=document.createElement('tr');
-  [ 'العمل الموسيقي',msg('relativeCompareValue'),msg('relativeCompareDelta') ].forEach(label=>headRow.append(relativeText('th',label)));
+  [msg('relativeCompareTrackLabel'),msg('relativeCompareValue'),msg('relativeCompareDelta')].forEach(label=>headRow.append(relativeText('th',label)));
   thead.append(headRow);table.append(thead);
   const tbody=document.createElement('tbody');
   (metric.values||[]).forEach(value=>{
@@ -1050,7 +1074,7 @@ function renderRelativeComparison(data){
   });
   table.append(tbody);section.append(table);host.append(section);
  });
- host.append(relativeText('p','لا تمثل الفروق ترتيباً أو تقييماً للجودة الفنية. كما أن عرض قيمة EBU لا يعني أن TNMAA حصل على شهادة مطابقة.','note'));
+ host.append(relativeText('p',msg('relativeCompareDisclaimer'),'note'));
 }
 $('relativeCompareBtn')?.addEventListener('click',async()=>{
  const ids=[...$('relativeTrackSelect').selectedOptions].map(option=>Number(option.value));
@@ -1058,7 +1082,7 @@ $('relativeCompareBtn')?.addEventListener('click',async()=>{
  const referenceId=referenceValue?Number(referenceValue):null;
  const button=$('relativeCompareBtn'),status=$('relativeCompareStatus');
  if(!ids.length){status.textContent=msg('relativeCompareSelect');return;}
- if(referenceId!==null&&!ids.includes(referenceId)){status.textContent='يجب أن يكون العمل المرجعي ضمن الأعمال المختارة.';return;}
+ if(referenceId!==null&&!ids.includes(referenceId)){status.textContent=msg('relativeCompareMustIncludeReference');return;}
  button.disabled=true;status.textContent=msg('relativeCompareWorking');
  try{
   const data=await apiJson('/api/compare/relative',{method:'POST',body:JSON.stringify({analysis_ids:ids,reference_id:referenceId})});
