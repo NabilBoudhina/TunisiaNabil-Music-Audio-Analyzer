@@ -2257,12 +2257,18 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
  try:
   temp=await _limited_temp_upload(file,suffix)
   digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
+  owner=_request_owner(request)
   with conn() as c:
-   training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'timbre_dataset_annotations')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? AND owner_user_id=? LIMIT 1',(digest,owner)).fetchone()
+   else:
+    training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
   if training_match:
    raise HTTPException(409,'This exact source file exists in the training dataset. External test recordings must be independent.')
   features=extract_timbre_segment_features(temp,start_s,end_s)
-  owner=_request_owner(request)
   with conn() as c:
    if owner:
     from .ownership import require_owner_column, OwnershipSchemaUnavailable
@@ -2315,8 +2321,16 @@ def review_external_test_annotation(annotation_id: int, status: str = Form(...),
   else:
    exists=c.execute('SELECT id FROM external_test_annotations WHERE id=?',(annotation_id,)).fetchone()
    if not exists: raise HTTPException(404,'External annotation not found')
-  c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at',
-            (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at,owner_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at WHERE external_test_reviews.owner_user_id=excluded.owner_user_id',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now(),owner))
+   if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'Review record is owned by another account.')
+  else:
+   c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.get('/api/dataset/external-test-readiness')
