@@ -28,7 +28,7 @@ The latest recorded CI run for commit `160366846bac4ffc2e9c4238dc48ae59a060526e`
 
 1. TNMAA true peak currently uses 16× `scipy.signal.resample_poly` with a Kaiser-window FIR. This is a high-resolution estimate, not a bit-exact implementation of the illustrative four-phase FIR coefficient set in ITU-R BS.1770-5 Annex 2.
 2. LRA short-term loudness uses 3-second windows at 10 Hz, 1.5 seconds of trailing latency padding, the −70 LUFS absolute gate, a −20 LU relative gate and P95−P10.
-3. The LRA filter stages are accessed through `pyloudnorm.Meter._filters`, a private API. Dependency pinning or replacing this access with a controlled implementation should be evaluated before claiming reproducibility across dependency upgrades.
+3. LRA K-weighting now uses the public `pyloudnorm.IIRfilter` API with explicit BS.1770 high-shelf and high-pass parameters. Regression tests lock the 48 kHz coefficients and verify that short-term LRA does not instantiate `Meter` or access its private `_filters`. The package remains pinned to 0.2.0 for reproducibility. The separate `Meter.loudness_range()` public method is not substituted because its `numpy.percentile` interpolation differs from TNMAA's explicitly selected nearest-index percentile rule; the two methods require reference-vector comparison before any algorithm change.
 4. Current LRA support explicitly accepts mono/stereo only. Other channel layouts need documented channel mapping and validation before support is advertised.
 
 ## 5. Required next validation work
