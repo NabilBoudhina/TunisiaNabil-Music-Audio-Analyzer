@@ -16,14 +16,14 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 |---|---:|---|---|
 | Tech 3342 | Synthetic LRA cases 1–4 | Four generated 48 kHz stereo tone sequences; expected 10, 5, 20 and 15 LU; ±1 LU assertions | Automated tests present |
 | Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
-| Tech 3341 | Integrated loudness cases 7–8 | The standard separately specifies authentic stereo NLR/WLR programme segments; expected integrated loudness is −23.0 LUFS and 0.0 LU offset for each. No dedicated authentic-fixture measurement has yet been recorded in TNMAA | NOT RUN; add explicit Integrated Loudness fixture validation |
+| Tech 3341 | Integrated loudness cases 7–8 | New fixture runner uses the Integrated Loudness meter, checks stereo/48 kHz, records SHA-256 and metadata, reports integrated LUFS and offset from −23 LUFS against ±0.1 LUFS tolerance. Synthetic unit tests cover pass/fail and invalid inputs; official audio is not supplied | Harness + regression tests added; authentic measurements NOT RUN |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
-| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. EBU states that the minimum-requirements test signals are available as downloadable 48 kHz files; TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT IMPLEMENTED / NOT VALIDATED |
+| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. EBU states that the minimum-requirements test signals are available as downloadable 48 kHz files; TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT VALIDATED |
 | Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive contains 70 audio files (87.4 MB); not imported or inspected by TNMAA | Blocked: obtain official archive |
 
 ## 3. What the current CI result proves
 
-The current branch-head commit `75df3aa349f409d8663bb334c913bd3809225f4d` completed GitHub Actions test run #49003098136 with **258 passed, 0 failed, 6 warnings** in 30.97 seconds. The source-package workflow #49003098224 also succeeded on the same commit. The warnings include dependency/API deprecations; they do not represent failed tests. This CI result verifies the automated test suite on this commit, including fixture-input guards and LRA input checks. It does not establish that missing official programme fixtures or Tech 3341 cases 7–8 and 20–23 pass.
+The last fully verified CI result is for commit `75df3aa349f409d8663bb334c913bd3809225f4d`: GitHub Actions test run #49003098136 completed with **258 passed, 0 failed, 6 warnings** in 30.97 seconds. Source-package workflow #49003098224 also succeeded on that commit. Two subsequent commits add the Tech 3341 authentic-programme Integrated Loudness runner and its tests; their CI status must be checked before treating those additions as verified. The earlier CI result does not cover these newer files.
 
 ## 4. Known implementation qualifications
 
@@ -31,15 +31,15 @@ The current branch-head commit `75df3aa349f409d8663bb334c913bd3809225f4d` comple
 2. LRA short-term loudness uses 3-second windows at 10 Hz, 1.5 seconds of trailing latency padding, the −70 LUFS absolute gate, a −20 LU relative gate and P95−P10.
 3. LRA K-weighting now uses the public `pyloudnorm.IIRfilter` API with explicit BS.1770 high-shelf and high-pass parameters. Regression tests lock the 48 kHz coefficients and verify that short-term LRA does not instantiate `Meter` or access its private `_filters`. The package remains pinned to 0.2.0 for reproducibility. The separate `Meter.loudness_range()` public method is not substituted because its `numpy.percentile` interpolation differs from TNMAA's explicitly selected nearest-index percentile rule; the two methods require reference-vector comparison before any algorithm change.
 4. Current LRA support explicitly accepts mono/stereo only. Other channel layouts need documented channel mapping and validation before support is advertised.
+5. The new Tech 3341 programme runner calls the public `pyloudnorm.Meter.integrated_loudness()` method. Its regression tests use a controlled test double for expected pass/fail behaviour; they are not evidence of agreement with the official programme recordings.
 
 ## 5. Required next validation work
 
 - Obtain and unpack the official EBU Loudness Test Set v5.0 under a locally ignored test-data directory; do not commit the 87.4 MB archive or redistribute it.
 - Record archive provenance, extracted filenames, SHA-256 hashes, sample rates and channel layouts.
 - Map official Tech 3341/3342 fixtures to their expected measurements and tolerances using the accompanying EBU documentation.
-- Add a dedicated Tech 3341 authentic-programme integrated-loudness fixture runner for cases 7–8; validate stereo, record hashes and metadata, measure integrated LUFS and offset from −23.0 LUFS, and report signed error and the ±0.1 LU tolerance. Keep cases NOT RUN until official audio is obtained.
-- Obtain the official EBU minimum-requirements test-signal files (Tech 3341 states these are available as downloadable 48 kHz files), identify the four case 20–23 files, and run the existing validator against them. Preserve original bytes and record file names, SHA-256, sample rate, channel count, duration, measured dBTP, signed error and tolerance. Do not substitute locally synthesized candidates for the official fixtures. If the official files cannot be obtained, keep all four cases NOT RUN.
-- Supply official NLR/WLR WAVs to `scripts/validate_ebu_lra_programmes.py` and publish per-case measured value, expected value, signed error, tolerance, PASS/FAIL or NOT RUN.
+- Supply authentic NLR/WLR programme WAVs to `scripts/validate_ebu_integrated_programmes.py` for Tech 3341 cases 7–8 and `scripts/validate_ebu_lra_programmes.py` for Tech 3342 cases 5–6. Publish per-case measured value, expected value, signed error, tolerance and PASS/FAIL or NOT RUN.
+- Obtain the official EBU minimum-requirements test-signal files, identify the four case 20–23 files, and run the existing validator against them. Preserve original bytes and record file names, SHA-256, sample rate, channel count, duration, measured dBTP, signed error and tolerance. Do not substitute locally synthesized candidates for official fixtures. If the official files cannot be obtained, keep all four cases NOT RUN.
 - Run the same original research corpus through TNMAA and an independent reference tool with native sample rates and source hashes preserved.
 - Re-run the full CI suite after each code change.
 
