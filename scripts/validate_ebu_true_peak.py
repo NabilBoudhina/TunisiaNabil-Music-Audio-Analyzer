@@ -31,6 +31,8 @@ def sha256_file(path: Path) -> str:
 
 
 def validate_case(case_number: int, path: str | None) -> dict:
+    if case_number not in range(20, 24):
+        raise ValueError(f"Unsupported EBU Tech 3341 true-peak case: {case_number}")
     result = {
         "standard": "EBU Tech 3341 v4",
         "case": case_number,
@@ -79,9 +81,11 @@ def build_report(fixtures: dict[int, str | None]) -> dict:
     # same file for multiple case slots must never produce four apparent passes.
     seen_hashes: dict[str, int] = {}
     for case in cases:
-        if case.get("status") != "PASS":
-            continue
+        # Distinct source files are required even when a measurement fails.
+        # Duplicate detection must not depend on the measured pass/fail outcome.
         digest = case.get("sha256")
+        if not digest:
+            continue
         if digest in seen_hashes:
             previous = seen_hashes[digest]
             case["status"] = "ERROR"
