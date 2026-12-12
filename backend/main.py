@@ -49,7 +49,7 @@ MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
 
 
 def _uploaded_size(upload: UploadFile) -> int:
-    \"\"\"Return the buffered upload size without changing its read position.\"\"\"
+    """Return the buffered upload size without changing its read position."""
     stream = upload.file
     position = stream.tell()
     try:
