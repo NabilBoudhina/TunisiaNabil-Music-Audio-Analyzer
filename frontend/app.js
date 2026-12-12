@@ -914,7 +914,21 @@ if($('resolveAudioYoutubeBtn')){
   en:{title:'Subscription plans',subtitle:'Proposed display prices; subscriptions and payments are not currently enabled.',status:'In preparation · No payments',currency:'Currency',period:'Billing interval',free:'Free',trialDuration:'7-day trial',trial1:'3 audio analyses during the trial',trial2:'LUFS, RMS, True Peak and LRA metrics',trial3:'One reference comparison and sample report',academic:'Academic',student1:'30 analyses per billing period',student2:'Track comparison and research reports',student3:'PDF and CSV export',student4:'Student status verification required',pro:'For professionals',pro1:'120 analyses per billing period',pro2:'Batch comparison against one reference',pro3:'Advanced technical reports and project history',pro4:'Export results and data',unavailable:'Coming soon',disclaimer:'Note: these prices and quotas are an approved planning model only. Quotas are not yet enforced; no paid accounts or payment processing are active. This page will not charge you.',monthly:'/ month',annual:'/ year · paid upfront'}
  };
  const price={trial:{USD:{monthly:0,annual:0},EUR:{monthly:0,annual:0}},student:{USD:{monthly:4.99,annual:49.99},EUR:{monthly:4.49,annual:44.99}},professional:{USD:{monthly:15.99,annual:159.99},EUR:{monthly:14.99,annual:149.99}}};
- const fmt=(n,c)=>n===0?(c==='USD'?'Free':'Gratuit'):(c==='USD'?'$':'€')+n.toFixed(2);
+ const fmt=(n,c,l)=>n===0?(l==='ar'?'مجاني':l==='fr'?'Gratuit':'Free'):(c==='USD'?'
+ function render(){
+  const t=copy[lang?.value||'ar']||copy.ar, c=currency.value, p=period.value;
+  document.querySelectorAll('[data-plan-i18n]').forEach(el=>{const k=el.dataset.planI18n;if(t[k])el.textContent=t[k]});
+  $('trialPrice').textContent=fmt(0,c,lang?.value||'ar');
+  $('studentPrice').textContent=fmt(price.student[c][p],c,lang?.value||'ar');
+  $('professionalPrice').textContent=fmt(price.professional[c][p],c,lang?.value||'ar');
+  $('studentPeriod').textContent=t[p];
+  $('professionalPeriod').textContent=t[p];
+  const root=$('plans');if(root)root.dir=lang?.value==='en'||lang?.value==='fr'?'ltr':'rtl';
+ }
+ currency.addEventListener('change',render);period.addEventListener('change',render);
+ lang?.addEventListener('change',render);render();
+})();
+:'€')+n.toFixed(2);
  function render(){
   const t=copy[lang?.value||'ar']||copy.ar, c=currency.value, p=period.value;
   document.querySelectorAll('[data-plan-i18n]').forEach(el=>{const k=el.dataset.planI18n;if(t[k])el.textContent=t[k]});
