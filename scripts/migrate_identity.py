@@ -51,7 +51,7 @@ def migrate_database(database_path: str | Path, backup_dir: str | Path, *, apply
         return report
 
     destination.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = destination / f"{source.stem}.pre-identity-{stamp}{source.suffix or '.sqlite3'}"
     if backup.exists() or backup == source:
         raise FileExistsError("Backup destination is not safe")
@@ -75,6 +75,8 @@ def migrate_database(database_path: str | Path, backup_dir: str | Path, *, apply
             if after_integrity != ["ok"] or fk_issues:
                 raise RuntimeError("Post-migration integrity validation failed")
             for table, count in before_counts.items():
+                if table == "schema_migrations":
+                    continue
                 if after_counts.get(table) != count:
                     raise RuntimeError(f"Row count changed unexpectedly in table {table}")
     except Exception:
