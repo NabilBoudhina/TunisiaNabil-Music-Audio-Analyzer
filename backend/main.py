@@ -49,6 +49,7 @@ MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
 async def _write_upload_limited(upload: UploadFile, destination: Path) -> int:
     """Stream an audio upload to disk with a hard 20 MiB ceiling."""
     total = 0
+    digest = hashlib.sha256()
     try:
         with destination.open("wb") as output:
             while True:
@@ -58,12 +59,13 @@ async def _write_upload_limited(upload: UploadFile, destination: Path) -> int:
                 total += len(chunk)
                 if total > MAX_AUDIO_UPLOAD_BYTES:
                     raise HTTPException(413, "Audio file exceeds the 20 MB upload limit")
+                digest.update(chunk)
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
         if total == 0:
             raise HTTPException(400, "Audio file is empty")
-        return total
+        return total, digest.hexdigest()
     except Exception:
         destination.unlink(missing_ok=True)
         raise
@@ -321,13 +323,12 @@ async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(Tr
     if suffix not in ALLOWED: raise HTTPException(400,"Supported formats: MP3, WAV, FLAC, OGG, M4A")
     job_id=uuid.uuid4().hex; job_dir=DATA_DIR/"analysis_jobs"/job_id
     job_dir.mkdir(parents=True,exist_ok=False)
-    source=job_dir/("source"+suffix); digest=hashlib.sha256()
+    source=job_dir/("source"+suffix)
     try:
-        await _write_upload_limited(file, source)
-        digest.update(source.read_bytes())
+        _, source_digest = await _write_upload_limited(file, source)
         now=datetime.now(timezone.utc).isoformat()
         with conn() as c:
-            c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),digest.hexdigest(),str(job_dir/"checkpoint.json"),int(advanced)))
+            c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced)))
         _schedule_analysis_job(job_id)
         return {"job_id":job_id,"status":"queued","message":"Analysis accepted; poll the job endpoint for status."}
     except Exception:
