@@ -220,7 +220,7 @@ def analyze_advanced(path):
 def comparison(a,b):
     """Transparent descriptive cosine similarity; no learned corpus or causal claim."""
     domains={
-      'dynamics':['rms_dbfs','crest_factor_db','sample_peak_dbfs','integrated_lufs_ebu_r128','lra_approx_lu'],
+      'dynamics':['rms_dbfs','crest_factor_db','sample_peak_dbfs','true_peak_dbtp_16x','true_peak_dbfs_4x','integrated_lufs_ebu_r128','lra_ebu_tech3342_lu','lra_approx_lu'],
       'frequency':['spectral_centroid_hz_mean','spectral_bandwidth_hz_mean','spectral_rolloff_85_hz_mean','spectral_flatness_mean'],
       'rhythm':['estimated_tempo_bpm'],
       'stereo':['stereo_correlation','mid_rms_dbfs','side_rms_dbfs','side_to_mid_db']}

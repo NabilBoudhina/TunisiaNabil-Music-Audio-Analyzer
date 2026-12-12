@@ -26,7 +26,7 @@ Object.assign(T.ar,{melodyResearchTitle:'تحليل الأجناس والمسا�
 
 function setLang(c){document.documentElement.lang=c;document.documentElement.dir=c==='ar'?'rtl':'ltr';document.querySelectorAll('[data-i18n]').forEach(e=>e.textContent=T[c][e.dataset.i18n]||e.textContent)}lang.onchange=()=>{setLang(lang.value);loadProjectWorkspace();loadBenchmarks();if(typeof loadExternalTestAnnotations==='function'){loadExternalTestAnnotations();refreshExternalTestReadiness();loadExternalTestRuns()}};setLang('ar');
 input.onchange=()=>{selected=[...input.files].slice(0,12);$('fileName').textContent=selected.length?selected.map(x=>x.name).join(' · '):T[lang.value].none;btn.disabled=!selected.length};
-const metricLabels={integrated_lufs_ebu_r128:'Integrated Loudness (LUFS)',lra_approx_lu:'LRA (approx. LU)',true_peak_dbfs_4x:'True Peak estimate (dBTP)',sample_rate_hz:'Sample rate (Hz)',channels:'Channels',duration_seconds:'Duration (s)',sample_peak_dbfs:'Sample Peak (dBFS)',rms_dbfs:'RMS (dBFS)',crest_factor_db:'Crest Factor (dB)',spectral_centroid_hz_mean:'Spectral Centroid (Hz)',spectral_bandwidth_hz_mean:'Spectral Bandwidth (Hz)',spectral_rolloff_85_hz_mean:'Spectral Rolloff 85% (Hz)',spectral_flatness_mean:'Spectral Flatness',estimated_tempo_bpm:'Estimated Tempo (BPM)',stereo_correlation:'Stereo Correlation',mid_rms_dbfs:'Mid RMS (dBFS)',side_rms_dbfs:'Side RMS (dBFS)',side_to_mid_db:'Side / Mid (dB)'};
+const metricLabels={integrated_lufs_ebu_r128:'Integrated Loudness (LUFS)',lra_approx_lu:'LRA (historical approximation)',lra_ebu_tech3342_lu:'LRA (EBU Tech 3342)',true_peak_dbfs_4x:'True Peak (historical 4x estimate)',true_peak_dbtp_16x:'True Peak (dBTP, 16x estimate)',sample_rate_hz:'Sample rate (Hz)',channels:'Channels',duration_seconds:'Duration (s)',sample_peak_dbfs:'Sample Peak (dBFS)',rms_dbfs:'RMS (dBFS)',crest_factor_db:'Crest Factor (dB)',spectral_centroid_hz_mean:'Spectral Centroid (Hz)',spectral_bandwidth_hz_mean:'Spectral Bandwidth (Hz)',spectral_rolloff_85_hz_mean:'Spectral Rolloff 85% (Hz)',spectral_flatness_mean:'Spectral Flatness',estimated_tempo_bpm:'Estimated Tempo (BPM)',stereo_correlation:'Stereo Correlation',mid_rms_dbfs:'Mid RMS (dBFS)',side_rms_dbfs:'Side RMS (dBFS)',side_to_mid_db:'Side / Mid (dB)'};
 function cards(target,obj,skip=[]){target.innerHTML='';Object.entries(obj||{}).forEach(([k,v])=>{if(skip.includes(k)||v===null||typeof v==='object')return;let d=document.createElement('div');d.className='metric';let s=document.createElement('span'),n=document.createElement('strong');s.textContent=metricLabels[k]||k.replaceAll('_',' ');n.textContent=typeof v==='number'?Number(v.toFixed(3)):v;d.append(s,n);target.append(d)})}
 let analysisCache=[],projectCache=[];
 async function refresh(){let r=await fetch('/api/analyses'),items=await r.json();analysisCache=items;$('history').innerHTML='';for(let x of items){let d=document.createElement('div');d.className='history-row';let a=document.createElement('span');a.textContent=`#${x.id} · ${x.file_name}`;let b=document.createElement('button');b.textContent=lang.value==='ar'?'فتح':lang.value==='fr'?'Ouvrir':'Open';b.onclick=()=>openAnalysis(x.id);d.append(a,b);$('history').append(d)}let ref=$('referenceSelect'),exp=$('experimentalSelect');ref.innerHTML='';exp.innerHTML='<option value="">'+(lang.value==='ar'?'اختر العمل التجريبي…':'Select experimental…')+'</option>';const isBarrani=x=>/barrani|برّاني|براني/i.test(x.file_name||'');items.forEach(x=>{let o=document.createElement('option');o.value=x.id;o.textContent=`#${x.id} · ${x.file_name}`;if(!isBarrani(x))ref.append(o);let e=document.createElement('option');e.value=x.id;e.textContent=`#${x.id} · ${x.file_name}`;exp.append(e)});let barrani=items.find(isBarrani);if(barrani){exp.value=String(barrani.id);[...ref.options].forEach(o=>o.selected=true)}updateCompare();loadTimeline(items);await loadProjectWorkspace();await loadBenchmarks()}
@@ -199,7 +199,7 @@ function svgBars(items,{unit='',maxValue=null,decimals=2}={}){
 function renderResultCharts(d){
  const bands=Object.entries(d.frequency_bands||{}).map(([k,v])=>({label:k.replaceAll('_',' '),value:Number(v.energy_percent)}));
  $('frequencyChart').innerHTML=svgBars(bands,{unit:'%',maxValue:Math.max(1,...bands.map(x=>x.value)),decimals:2});
- const dyn=[['Integrated LUFS',d.integrated_lufs_ebu_r128],['RMS',d.rms_dbfs],['Sample Peak',d.sample_peak_dbfs],['True Peak estimate',d.true_peak_dbfs_4x],['Crest Factor',d.crest_factor_db],['LRA (approx.)',d.lra_approx_lu]].map(([label,value])=>({label,value:typeof value==='number'?value:null}));
+ const dyn=[['Integrated LUFS',d.integrated_lufs_ebu_r128],['RMS',d.rms_dbfs],['Sample Peak',d.sample_peak_dbfs],[d.true_peak_dbtp_16x!=null?'True Peak (dBTP, 16x)':'True Peak (historical 4x)',d.true_peak_dbtp_16x??d.true_peak_dbfs_4x],['Crest Factor',d.crest_factor_db],[d.lra_ebu_tech3342_lu!=null?'LRA (EBU Tech 3342)':'LRA (historical approximation)',d.lra_ebu_tech3342_lu??d.lra_approx_lu]].map(([label,value])=>({label,value:typeof value==='number'?value:null}));
  $('dynamicsChart').innerHTML=svgBars(dyn,{unit:' dB',maxValue:Math.max(1,...dyn.filter(x=>x.value!==null).map(x=>Math.abs(x.value))),decimals:2});
 }
 function renderMaqam(d){const m=d.musicology||{};const host=$('maqamCandidates'),profile=$('maqamProfile');if(!host||!profile)return;const ar=lang.value==='ar',fr=lang.value==='fr';$('maqamTitle').textContent=ar?'تحليل المقام والنمط (استكشافي)':fr?'Profil modal / maqâm (exploratoire)':'Maqam / modal profile (exploratory)';$('maqamSubtitle').textContent=ar?'ملف طاقة من 24 درجة ربع صوتية وترتيب مرشحين وفق قوالب مبسطة؛ لا يمثل تحديداً نهائياً للمقام.':fr?'Profil énergétique en 24 divisions et candidats classés par gabarits simplifiés ; ce résultat ne constitue pas une identification définitive.':'24-division pitch-class energy and simplified template ranking; not definitive maqam identification.';if(!m.top_candidates?.length){host.textContent=ar?'لا تتوفر نتيجة للمقام في هذا التحليل.':fr?'Aucun résultat modal disponible.':'No maqam profile available for this analysis.';profile.innerHTML='';$('maqamLimitations').textContent=d.musicology_error||'';return;}host.innerHTML=m.top_candidates.slice(0,5).map((x,i)=>`<div class="maqam-candidate"><span class="maqam-rank">${i+1}</span><strong>${safeText(x.maqam)}</strong><span>${safeText(x.tonic_label)}</span><b>${(x.template_similarity*100).toFixed(1)}%</b></div>`).join('');const vals=m.quartertone_pitch_class_profile||[];const labels=m.pitch_class_labels||[];profile.innerHTML=vals.map((v,i)=>`<div class="maqam-bin" title="${safeText(labels[i]||i)}: ${(v*100).toFixed(2)}%"><i style="height:${Math.max(2,Math.min(100,v*1000))}%"></i><span>${safeText(labels[i]||i)}</span></div>`).join('');const limits=(m.limitations||[]).slice(0,4);$('maqamLimitations').textContent=[m.method,...limits].filter(Boolean).join(' ');}
@@ -902,3 +902,257 @@ if($('resolveAudioYoutubeBtn')){
   finally{button.disabled=false;}
  });
 }
+
+
+/* TNMAA subscription catalogue preview — display only; no checkout or entitlement activation. */
+(()=>{
+ const currency=$('pricingCurrency'),period=$('pricingPeriod');
+ if(!currency||!period)return;
+ const copy={
+  ar:{title:'خطط الاشتراك',subtitle:'أسعار مقترحة معروضة بوضوح؛ الدفع سيكون متاحاً قريباً.',status:'الدفع: قريباً',currency:'العملة',period:'دورية الاشتراك',free:'مجانية',trialDuration:'7 أيام تجريبية',trial1:'3 تحاليل صوتية خلال الفترة التجريبية',trial2:'مؤشرات LUFS وRMS وTrue Peak وLRA',trial3:'مقارنة مرجعية واحدة وتقرير تجريبي',academic:'أكاديمية',student1:'30 تحليلاً في دورة الفوترة',student2:'مقارنة الأغاني وإعداد التقارير البحثية',student3:'تصدير PDF وCSV',student4:'التحقق من صفة الطالب مطلوب',pro:'للمحترفين',pro1:'120 تحليلاً في دورة الفوترة',pro2:'مقارنة دفعات من الأغاني بمرجع واحد',pro3:'تقارير تقنية متقدمة وسجل المشاريع',pro4:'تصدير النتائج والبيانات',unavailable:'قريباً',disclaimer:'تنبيه: الأسعار والحصص أعلاه نموذج معتمد للتخطيط فقط. الحصص لم تُفعّل تقنياً بعد، ولا توجد حالياً حسابات مدفوعة أو معالجة مدفوعات. لن يتم تحصيل أي مبلغ من هذه الصفحة.',monthly:'/ شهرياً',annual:'/ سنوياً · دفع مقدّم'},
+  fr:{title:'Formules d’abonnement',subtitle:'Tarifs proposés à titre indicatif ; paiement bientôt disponible.',status:'Paiement : bientôt disponible',currency:'Devise',period:'Périodicité',free:'Gratuit',trialDuration:'Essai de 7 jours',trial1:'3 analyses audio pendant l’essai',trial2:'Mesures LUFS, RMS, True Peak et LRA',trial3:'Une comparaison de référence et un rapport exemple',academic:'Académique',student1:'30 analyses par période de facturation',student2:'Comparaison de morceaux et rapports de recherche',student3:'Export PDF et CSV',student4:'Vérification du statut étudiant requise',pro:'Professionnels',pro1:'120 analyses par période de facturation',pro2:'Comparaison par lots avec une référence',pro3:'Rapports techniques avancés et historique des projets',pro4:'Export des résultats et données',unavailable:'Bientôt disponible',disclaimer:'Note : ces prix et quotas sont un modèle de planification approuvé. Les quotas ne sont pas encore appliqués ; aucun compte payant ni paiement réel n’est actif. Aucun montant ne sera prélevé ici.',monthly:'/ mois',annual:'/ an · paiement anticipé'},
+  en:{title:'Subscription plans',subtitle:'Proposed display prices; payments will be available soon.',status:'Payments: coming soon',currency:'Currency',period:'Billing interval',free:'Free',trialDuration:'7-day trial',trial1:'3 audio analyses during the trial',trial2:'LUFS, RMS, True Peak and LRA metrics',trial3:'One reference comparison and sample report',academic:'Academic',student1:'30 analyses per billing period',student2:'Track comparison and research reports',student3:'PDF and CSV export',student4:'Student status verification required',pro:'For professionals',pro1:'120 analyses per billing period',pro2:'Batch comparison against one reference',pro3:'Advanced technical reports and project history',pro4:'Export results and data',unavailable:'Coming soon',disclaimer:'Note: these prices and quotas are an approved planning model only. Quotas are not yet enforced; no paid accounts or payment processing are active. This page will not charge you.',monthly:'/ month',annual:'/ year · paid upfront'}
+ };
+ const price={trial:{USD:{monthly:0,annual:0},EUR:{monthly:0,annual:0}},student:{USD:{monthly:4.99,annual:49.99},EUR:{monthly:4.49,annual:44.99}},professional:{USD:{monthly:15.99,annual:159.99},EUR:{monthly:14.99,annual:149.99}}};
+ const fmt=(n,c,l)=>n===0?(l==='ar'?'مجاني':l==='fr'?'Gratuit':'Free'):(c==='USD'?'
+ function render(){
+  const t=copy[lang?.value||'ar']||copy.ar, c=currency.value, p=period.value;
+  document.querySelectorAll('[data-plan-i18n]').forEach(el=>{const k=el.dataset.planI18n;if(t[k])el.textContent=t[k]});
+  $('trialPrice').textContent=fmt(0,c,lang?.value||'ar');
+  $('studentPrice').textContent=fmt(price.student[c][p],c,lang?.value||'ar');
+  $('professionalPrice').textContent=fmt(price.professional[c][p],c,lang?.value||'ar');
+  $('studentPeriod').textContent=t[p];
+  $('professionalPeriod').textContent=t[p];
+  const root=$('plans');if(root)root.dir=lang?.value==='en'||lang?.value==='fr'?'ltr':'rtl';
+ }
+ currency.addEventListener('change',render);period.addEventListener('change',render);
+ lang?.addEventListener('change',render);render();
+})();
+:'€')+n.toFixed(2);
+ function render(){
+  const t=copy[lang?.value||'ar']||copy.ar, c=currency.value, p=period.value;
+  document.querySelectorAll('[data-plan-i18n]').forEach(el=>{const k=el.dataset.planI18n;if(t[k])el.textContent=t[k]});
+  $('trialPrice').textContent=fmt(0,c);
+  $('studentPrice').textContent=fmt(price.student[c][p],c);
+  $('professionalPrice').textContent=fmt(price.professional[c][p],c);
+  $('studentPeriod').textContent=t[p];
+  $('professionalPeriod').textContent=t[p];
+  const root=$('plans');if(root)root.dir=lang?.value==='en'||lang?.value==='fr'?'ltr':'rtl';
+ }
+ currency.addEventListener('change',render);period.addEventListener('change',render);
+ lang?.addEventListener('change',render);render();
+})();
+
+/* Neutral relative comparison — descriptive only, never a ranking. */
+Object.assign(T.en,{
+ relativeCompareTitle:'Relative musical comparison',
+ relativeCompareSubtitle:'Compare measured differences without ranking works or judging artistic value.',
+ relativeCompareButton:'Show descriptive comparison',
+ relativeCompareWorking:'Building descriptive comparison…',
+ relativeCompareDone:'Descriptive comparison complete.',
+ relativeCompareFailed:'Could not build comparison: ',
+ relativeCompareSelect:'Select at least one analyzed work.',
+ relativeCompareNotice:'EBU is a technical reference, not an aesthetic standard. The selected reference is a calculation anchor only.',
+ relativeCompareValue:'Measured value',
+ relativeCompareDelta:'Difference from reference',
+ relativeCompareMissing:'Not measured',
+ relativeCompareNoReference:'No reference selected',
+ relativeCompareReferencePrefix:"Reference work: ",
+ relativeCompareTrackLabel:"Musical work",
+ relativeCompareDisclaimer:"Differences are not a ranking or artistic quality score. Displaying an EBU value does not mean TNMAA is certified as compliant.",
+ relativeCompareMustIncludeReference:"The reference work must be included in the selected works.",
+ relativeCompareTracksLabel:"Works to compare (up to 28)",
+ relativeCompareTracksHint:"Select one or more works. Selection order does not indicate quality ranking.",
+ relativeCompareReferenceLabel:"Reference work (optional)",
+ relativeCompareReferenceHint:"Selecting a reference calculates numerical differences only; it does not identify a best work."
+});
+Object.assign(T.fr,{
+ relativeCompareTitle:'Comparaison musicale relative',
+ relativeCompareSubtitle:'Comparez les différences mesurées sans classer les œuvres ni juger leur valeur artistique.',
+ relativeCompareButton:'Afficher la comparaison descriptive',
+ relativeCompareWorking:'Construction de la comparaison descriptive…',
+ relativeCompareDone:'Comparaison descriptive terminée.',
+ relativeCompareFailed:'Comparaison impossible : ',
+ relativeCompareSelect:'Sélectionnez au moins une œuvre analysée.',
+ relativeCompareNotice:'EBU est une référence technique, pas une norme esthétique. Le morceau de référence sert uniquement d’ancrage de calcul.',
+ relativeCompareValue:'Valeur mesurée',
+ relativeCompareDelta:'Écart par rapport à la référence',
+ relativeCompareMissing:'Non mesuré',
+ relativeCompareNoReference:'Aucune référence sélectionnée',
+ relativeCompareReferencePrefix:"Œuvre de référence : ",
+ relativeCompareTrackLabel:"Œuvre musicale",
+ relativeCompareDisclaimer:"Les écarts ne constituent ni un classement ni une note de qualité artistique. L’affichage d’une valeur EBU ne signifie pas que TNMAA est certifié conforme.",
+ relativeCompareMustIncludeReference:"L’œuvre de référence doit faire partie des œuvres sélectionnées.",
+ relativeCompareTracksLabel:"Œuvres à comparer (jusqu’à 28)",
+ relativeCompareTracksHint:"Sélectionnez une ou plusieurs œuvres. L’ordre de sélection ne représente pas un classement qualitatif.",
+ relativeCompareReferenceLabel:"Œuvre de référence (facultatif)",
+ relativeCompareReferenceHint:"Le choix d’une référence calcule uniquement des écarts numériques ; il ne désigne pas la meilleure œuvre."
+});
+Object.assign(T.ar,{
+ relativeCompareTitle:'المقارنة الموسيقية النسبية',
+ relativeCompareSubtitle:'قارن الفروق المقاسة دون ترتيب الأعمال أو الحكم على قيمتها الفنية.',
+ relativeCompareButton:'عرض المقارنة الوصفية',
+ relativeCompareWorking:'جارٍ إعداد المقارنة الوصفية…',
+ relativeCompareDone:'اكتملت المقارنة الوصفية.',
+ relativeCompareFailed:'تعذّر إعداد المقارنة: ',
+ relativeCompareSelect:'اختر عملاً واحداً على الأقل من الأعمال المحللة.',
+ relativeCompareNotice:'EBU مرجع تقني وليس معياراً جمالياً. العمل المرجعي نقطة حسابية فقط.',
+ relativeCompareValue:'القيمة المقاسة',
+ relativeCompareDelta:'الفرق عن العمل المرجعي',
+ relativeCompareMissing:'لم يُقَس',
+ relativeCompareNoReference:'دون عمل مرجعي',
+ relativeCompareReferencePrefix:"العمل المرجعي: ",
+ relativeCompareTrackLabel:"العمل الموسيقي",
+ relativeCompareDisclaimer:"لا تمثل الفروق ترتيباً أو تقييماً للجودة الفنية. كما أن عرض قيمة EBU لا يعني أن TNMAA حصل على شهادة مطابقة.",
+ relativeCompareMustIncludeReference:"يجب أن يكون العمل المرجعي ضمن الأعمال المختارة.",
+ relativeCompareTracksLabel:"الأعمال المراد مقارنتها (حتى 28 عملاً)",
+ relativeCompareTracksHint:"يمكنك اختيار عمل واحد أو عدة أعمال. ترتيب الاختيار في القائمة لا يعني ترتيباً في الجودة.",
+ relativeCompareReferenceLabel:"العمل المرجعي (اختياري)",
+ relativeCompareReferenceHint:"اختيار مرجع يحسب الفروق الرقمية فقط، ولا يحدد العمل الأفضل."
+});
+setLang(lang.value);
+
+const relativeMetricLabels={
+ integrated_lufs_ebu_r128:'Integrated Loudness (LUFS)',
+ lra_ebu_tech3342_lu:'Loudness Range · EBU Tech 3342 (LU)',
+ lra_approx_lu:'Loudness Range · approximation (LU)',
+ sample_peak_dbfs:'Sample Peak (dBFS)',
+ true_peak_dbtp_16x:'True Peak · 16× estimate (dBTP)',
+ true_peak_dbfs_4x:'Historical True Peak · 4× estimate (dBFS)',
+ rms_dbfs:'RMS (dBFS)',
+ crest_factor_db:'Crest Factor (dB)',
+ spectral_centroid_hz_mean:'Spectral Centroid (Hz)',
+ spectral_bandwidth_hz_mean:'Spectral Bandwidth (Hz)',
+ spectral_rolloff_85_hz_mean:'Spectral Rolloff 85% (Hz)',
+ spectral_flatness_mean:'Spectral Flatness (ratio)',
+ estimated_tempo_bpm:'Estimated Tempo (BPM)',
+ stereo_correlation:'Stereo Correlation',
+ side_to_mid_db:'Side / Mid (dB)'
+};
+function relativeText(tag,text,className){
+ const el=document.createElement(tag);el.textContent=text;if(className)el.className=className;return el;
+}
+async function loadRelativeComparisonOptions(){
+ const tracks=$('relativeTrackSelect'),reference=$('relativeReferenceSelect'),button=$('relativeCompareBtn');
+ if(!tracks||!reference||!button)return;
+ try{
+  const response=await fetch('/api/analyses');const items=await readApiJson(response);
+  tracks.innerHTML='';reference.innerHTML='';
+  reference.append(new Option(msg('relativeCompareNoReference'),''));
+  items.forEach(item=>{
+   const label='#'+item.id+' · '+item.file_name;
+   tracks.append(new Option(label,String(item.id)));
+   reference.append(new Option(label,String(item.id)));
+  });
+  button.disabled=true;
+  tracks.onchange=()=>{button.disabled=tracks.selectedOptions.length===0||tracks.selectedOptions.length>28;};
+  reference.onchange=()=>{};
+ }catch(error){
+  $('relativeCompareStatus').textContent=msg('relativeCompareFailed')+error.message;
+ }
+}
+function renderRelativeComparison(data){
+ const host=$('relativeComparisonResult');host.innerHTML='';
+ const note=relativeText('p',msg('relativeCompareNotice'),'dashboard-note');host.append(note);
+ const selectedReference=data.reference_track_id;
+ const heading=selectedReference===null?msg('relativeCompareNoReference'):msg('relativeCompareReferencePrefix')+(data.tracks.find(t=>t.id===selectedReference)?.title||'#'+selectedReference);
+ host.append(relativeText('p',heading,'field-hint'));
+ (data.metrics||[]).forEach(metric=>{
+  const section=document.createElement('section');section.className='relative-metric';
+  section.append(relativeText('h3',(relativeMetricLabels[metric.metric]||metric.metric)+' · '+metric.unit));
+  const table=document.createElement('table');table.className='relative-comparison-table';
+  const thead=document.createElement('thead'),headRow=document.createElement('tr');
+  [msg('relativeCompareTrackLabel'),msg('relativeCompareValue'),msg('relativeCompareDelta')].forEach(label=>headRow.append(relativeText('th',label)));
+  thead.append(headRow);table.append(thead);
+  const tbody=document.createElement('tbody');
+  (metric.values||[]).forEach(value=>{
+   const row=document.createElement('tr');
+   row.append(relativeText('td',value.title));
+   row.append(relativeText('td',value.value===null?msg('relativeCompareMissing'):Number(value.value).toFixed(3)));
+   row.append(relativeText('td',value.delta_from_reference===null?'—':(value.delta_from_reference>0?'+':'')+Number(value.delta_from_reference).toFixed(3)));
+   tbody.append(row);
+  });
+  table.append(tbody);section.append(table);host.append(section);
+ });
+ host.append(relativeText('p',msg('relativeCompareDisclaimer'),'note'));
+}
+$('relativeCompareBtn')?.addEventListener('click',async()=>{
+ const ids=[...$('relativeTrackSelect').selectedOptions].map(option=>Number(option.value));
+ const referenceValue=$('relativeReferenceSelect').value;
+ const referenceId=referenceValue?Number(referenceValue):null;
+ const button=$('relativeCompareBtn'),status=$('relativeCompareStatus');
+ if(!ids.length){status.textContent=msg('relativeCompareSelect');return;}
+ if(referenceId!==null&&!ids.includes(referenceId)){status.textContent=msg('relativeCompareMustIncludeReference');return;}
+ button.disabled=true;status.textContent=msg('relativeCompareWorking');
+ try{
+  const data=await apiJson('/api/compare/relative',{method:'POST',body:JSON.stringify({analysis_ids:ids,reference_id:referenceId})});
+  renderRelativeComparison(data);status.textContent=msg('relativeCompareDone');
+ }catch(error){$('relativeComparisonResult').textContent=error.message;status.textContent=msg('relativeCompareFailed')+error.message;}
+ finally{button.disabled=$('relativeTrackSelect').selectedOptions.length===0||$('relativeTrackSelect').selectedOptions.length>28;}
+});
+loadRelativeComparisonOptions();
+
+
+// Google account controls. Authentication enforcement is controlled server-side.
+const authButton=$('authButton');
+const authStatus=$('authStatus');
+function authText(key){
+ const current=lang?.value||'ar';
+ const labels={
+  ar:{login:'تسجيل الدخول عبر Google',logout:'تسجيل الخروج',checking:'التحقق من الحساب…',unavailable:'الدخول غير مهيّأ بعد',signed:'تم تسجيل الدخول'},
+  fr:{login:'Connexion avec Google',logout:'Déconnexion',checking:'Vérification du compte…',unavailable:'Connexion non configurée',signed:'Connecté'},
+  en:{login:'Sign in with Google',logout:'Sign out',checking:'Checking account…',unavailable:'Sign-in is not configured',signed:'Signed in'}
+ };
+ return (labels[current]||labels.ar)[key];
+}
+async function refreshAuthState(){
+ if(!authButton)return;
+ authButton.disabled=true;
+ authStatus.textContent=authText('checking');
+ try{
+  const response=await fetch('/api/auth/me',{credentials:'same-origin'});
+  if(response.ok){
+   authButton.textContent=authText('logout');
+   authButton.dataset.authenticated='true';
+   const payload=await response.json();
+   authStatus.textContent=payload.user?.display_name||payload.user?.email||authText('signed');
+  }else if(response.status===401){
+   authButton.textContent=authText('login');
+   authButton.dataset.authenticated='false';
+   authStatus.textContent='';
+  }else{
+   authButton.textContent=authText('login');
+   authButton.dataset.authenticated='false';
+   authStatus.textContent=authText('unavailable');
+  }
+ }catch(_error){
+  authButton.textContent=authText('login');
+  authButton.dataset.authenticated='false';
+  authStatus.textContent=authText('unavailable');
+ }
+ authButton.disabled=false;
+}
+authButton?.addEventListener('click',async()=>{
+ if(authButton.dataset.authenticated!=='true'){
+  window.location.assign('/api/auth/google/start');
+  return;
+ }
+ authButton.disabled=true;
+ const csrf=document.cookie.split('; ').find(item=>item.startsWith('tnmaa_csrf='))?.split('=').slice(1).join('=')||'';
+ try{
+  const response=await fetch('/api/auth/logout',{
+   method:'POST',
+   credentials:'same-origin',
+   headers:{'X-CSRF-Token':csrf}
+  });
+  if(!response.ok)throw new Error('logout failed');
+  window.location.reload();
+ }catch(_error){
+  authStatus.textContent='تعذّر تسجيل الخروج؛ أعد المحاولة.';
+  authButton.disabled=false;
+ }
+});
+lang?.addEventListener('change',()=>{
+ if(authButton)refreshAuthState();
+});
+refreshAuthState();

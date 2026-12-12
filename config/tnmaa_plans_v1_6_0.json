@@ -1,0 +1,113 @@
+{
+  "schema_version": "1.0.0",
+  "product": "TunisiaNabil Music Audio Analyzer",
+  "release_line": "1.6.0",
+  "catalogue_status": "approved_pricing_pending_implementation",
+  "billing_enabled": false,
+  "payment_provider": null,
+  "currencies": [
+    "USD",
+    "EUR"
+  ],
+  "billing_intervals": {
+    "monthly": "monthly",
+    "annual": "annual_upfront"
+  },
+  "plans": [
+    {
+      "id": "trial",
+      "name": "Trial",
+      "prices": {
+        "USD": {
+          "monthly": 0,
+          "annual": 0
+        },
+        "EUR": {
+          "monthly": 0,
+          "annual": 0
+        }
+      },
+      "trial_duration_days": 7,
+      "proposed_quotas": {
+        "analyses_per_trial": 3
+      },
+      "entitlements_status": "not_enforced",
+      "features": [
+        "basic_audio_analysis",
+        "single_reference_comparison",
+        "sample_demo_report"
+      ],
+      "excluded_features": [
+        "batch_processing",
+        "advanced_exports"
+      ]
+    },
+    {
+      "id": "student",
+      "name": "Student",
+      "prices": {
+        "USD": {
+          "monthly": 4.99,
+          "annual": 49.99
+        },
+        "EUR": {
+          "monthly": 4.49,
+          "annual": 44.99
+        }
+      },
+      "proposed_quotas": {
+        "analyses_per_billing_month": 30
+      },
+      "verification_required": true,
+      "entitlements_status": "not_enforced",
+      "features": [
+        "core_audio_analysis",
+        "song_comparison",
+        "research_reports",
+        "pdf_csv_export"
+      ]
+    },
+    {
+      "id": "professional",
+      "name": "Professional",
+      "prices": {
+        "USD": {
+          "monthly": 15.99,
+          "annual": 159.99
+        },
+        "EUR": {
+          "monthly": 14.99,
+          "annual": 149.99
+        }
+      },
+      "proposed_quotas": {
+        "analyses_per_billing_month": 120
+      },
+      "entitlements_status": "not_enforced",
+      "features": [
+        "core_audio_analysis",
+        "batch_reference_comparison",
+        "advanced_technical_reports",
+        "project_history",
+        "data_export"
+      ]
+    }
+  ],
+  "safety_gates": {
+    "require_authenticated_accounts": true,
+    "require_owner_scoped_authorization": true,
+    "require_server_side_quota_enforcement": true,
+    "require_verified_payment_webhooks": true,
+    "require_idempotent_payment_events": true,
+    "require_two_user_isolation_tests": true,
+    "require_upload_and_concurrency_limits": true,
+    "require_load_testing_before_quota_activation": true,
+    "production_billing_allowed": false
+  },
+  "notes": [
+    "Prices are approved proposed launch display prices; no billing is active.",
+    "Proposed quotas are targets only and must not be advertised as active entitlements until enforced and load-tested.",
+    "Do not store payment card numbers or CVV.",
+    "No payment provider is selected."
+  ]
+}

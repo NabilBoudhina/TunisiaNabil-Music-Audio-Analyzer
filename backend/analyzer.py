@@ -12,31 +12,107 @@ BANDS = [(20, 60, 'sub_bass'), (60, 120, 'bass'), (120, 250, 'low_mid'),
 def db20(x):
     return float(20 * np.log10(max(float(x), 1e-12)))
 
-def true_peak_dbfs(channels, oversample=4):
+def true_peak_dbtp(channels, oversample=16):
+    """Estimate true peak using 16x polyphase FIR interpolation.
+
+    The 16x rate reduces the theoretical inter-sample under-read relative
+    to 4x. scipy.signal.resample_poly applies a zero-phase low-pass FIR
+    interpolation filter. This is a high-resolution estimate based on the
+    ITU-R BS.1770-5 Annex 2 approach; it is not claimed to be a bit-exact
+    implementation of the Annex's illustrative 4-phase coefficient set.
+    """
+    if not isinstance(oversample, int) or oversample < 4:
+        raise ValueError("True-peak oversampling factor must be an integer >= 4.")
+    audio = np.asarray(channels, dtype=np.float64)
+    if audio.ndim != 2 or audio.shape[0] < 1:
+        raise ValueError("True-peak input must have shape (channels, samples).")
+    if audio.shape[1] == 0 or not np.all(np.isfinite(audio)):
+        raise ValueError("True-peak input must be non-empty and finite.")
     peak = 0.0
-    for ch in channels:
-        up = resample_poly(np.asarray(ch, dtype=np.float64), oversample, 1)
+    for ch in audio:
+        # Padding reduces edge transients from the interpolation filter.
+        padded = np.pad(ch, (128, 128), mode="constant")
+        up = resample_poly(padded, oversample, 1, window=("kaiser", 8.6))
         peak = max(peak, float(np.max(np.abs(up))))
     return db20(peak)
 
-def loudness_range_approx(channels, sr, integrated_lufs):
-    """Approximate LRA from 3 s short-term blocks; not a certified EBU meter."""
-    n = int(3 * sr)
-    if channels.shape[1] < n:
-        return None
-    vals = []
+def short_term_loudness_ebu(channels, sr):
+    """Return ungated 3 s BS.1770 K-weighted loudness values at 10 Hz.
+
+    channels has shape (channels, samples). The K-weighting filters are taken
+    from pyloudnorm's BS.1770 implementation; gating is deliberately not
+    applied here because EBU Tech 3342 defines its own cascaded LRA gates.
+    """
+    audio = np.asarray(channels, dtype=np.float64)
+    if audio.ndim != 2 or audio.shape[0] < 1 or audio.shape[0] > 2:
+        raise ValueError("LRA supports mono or stereo audio; multichannel layouts require explicit channel mapping.")
+    window = int(round(3.0 * sr))
+    hop = max(1, int(round(0.1 * sr)))
+    if audio.shape[1] < window:
+        return np.asarray([], dtype=np.float64)
+
     meter = pyln.Meter(sr)
-    for start in range(0, channels.shape[1] - n + 1, max(1, n // 2)):
-        block = channels[:, start:start+n].T
-        try:
-            v = float(meter.integrated_loudness(block))
-            if np.isfinite(v) and v > max(-70, integrated_lufs - 20):
-                vals.append(v)
-        except Exception:
-            pass
-    if len(vals) < 2:
+    weighted = audio.T.copy()
+    for filter_stage in meter._filters.values():
+        for ch in range(weighted.shape[1]):
+            weighted[:, ch] = filter_stage.apply_filter(weighted[:, ch])
+
+    # TNMAA currently supports mono/stereo here; both channels have unit gain.
+    gains = np.ones(weighted.shape[1], dtype=np.float64)
+    padded = np.pad(weighted, ((0, int(round(1.5 * sr))), (0, 0)))
+    values = []
+    for start in range(0, padded.shape[0] - window + 1, hop):
+        frame = padded[start:start + window]
+        channel_mean_square = np.mean(frame * frame, axis=0)
+        weighted_sum = float(np.sum(gains * channel_mean_square))
+        loudness = -0.691 + 10.0 * np.log10(max(weighted_sum, 1e-20))
+        values.append(loudness)
+    return np.asarray(values, dtype=np.float64)
+
+
+def lra_from_short_term_loudness(short_term_loudness):
+    """Apply the EBU Tech 3342 absolute/relative gates and percentile range."""
+    values = np.asarray(short_term_loudness, dtype=np.float64)
+    values = values[np.isfinite(values)]
+    absolute_gated = values[values >= -70.0]
+    if absolute_gated.size == 0:
         return None
-    return float(np.percentile(vals, 95) - np.percentile(vals, 10))
+    mean_power = float(np.mean(np.power(10.0, absolute_gated / 10.0)))
+    if not np.isfinite(mean_power) or mean_power <= 0:
+        return None
+    relative_threshold = 10.0 * np.log10(mean_power) - 20.0
+    relative_gated = np.sort(absolute_gated[absolute_gated >= relative_threshold])
+    if relative_gated.size < 2:
+        return None
+    # EBU's MATLAB reference uses nearest-index percentile selection.
+    n = relative_gated.size
+    low_index = int(np.floor((n - 1) * 0.10 + 0.5))
+    high_index = int(np.floor((n - 1) * 0.95 + 0.5))
+    return float(relative_gated[high_index] - relative_gated[low_index])
+
+
+def loudness_range_ebu(channels, sr):
+    """EBU Tech 3342 LRA from ungated 3 s short-term loudness at 10 Hz."""
+    return lra_from_short_term_loudness(short_term_loudness_ebu(channels, sr))
+
+def measure_loudness_metrics(channels, sr):
+    """Measure integrated loudness and LRA independently.
+
+    A failure in one analysis must not discard a valid result from the other.
+    """
+    integrated = None
+    lra = None
+    try:
+        meter = pyln.Meter(sr)
+        integrated = float(meter.integrated_loudness(np.asarray(channels).T))
+    except Exception:
+        pass
+    try:
+        lra = loudness_range_ebu(channels, sr)
+    except Exception:
+        pass
+    return integrated, lra
+
 
 def analyze_audio(path, original_name):
     y, sr = librosa.load(path, sr=None, mono=False, dtype=np.float64)
@@ -45,14 +121,7 @@ def analyze_audio(path, original_name):
     peak = float(np.max(np.abs(channels)))
     rms_ch = np.sqrt(np.mean(channels ** 2, axis=1))
     rms = float(np.sqrt(np.mean(channels ** 2)))
-    integrated = None
-    lra = None
-    try:
-        meter = pyln.Meter(sr)
-        integrated = float(meter.integrated_loudness(channels.T))
-        lra = loudness_range_approx(channels, sr, integrated)
-    except Exception:
-        pass
+    integrated, lra = measure_loudness_metrics(channels, sr)
     # Welch power spectrum, averaged over channels.
     freqs, ps = welch(channels, fs=sr, nperseg=min(8192, channels.shape[1]), axis=1)
     power = np.mean(ps, axis=0)
@@ -74,11 +143,11 @@ def analyze_audio(path, original_name):
         'file_name': original_name, 'sample_rate_hz': int(sr), 'channels': int(channels.shape[0]),
         'duration_seconds': round(mono.size / sr, 3),
         'sample_peak_dbfs': round(db20(peak), 3),
-        'true_peak_dbfs_4x': round(true_peak_dbfs(channels), 3),
+        'true_peak_dbtp_16x': round(true_peak_dbtp(channels), 3),
         'rms_dbfs': round(db20(rms), 3),
         'crest_factor_db': round(db20(peak) - db20(rms), 3),
         'integrated_lufs_ebu_r128': round(integrated, 3) if integrated is not None else None,
-        'lra_approx_lu': round(lra, 2) if lra is not None else None,
+        'lra_ebu_tech3342_lu': round(lra, 2) if lra is not None else None,
         'spectral_centroid_hz_mean': round(float(np.mean(centroid)), 2),
         'spectral_bandwidth_hz_mean': round(float(np.mean(bandwidth)), 2),
         'spectral_rolloff_85_hz_mean': round(float(np.mean(rolloff)), 2),
@@ -88,8 +157,9 @@ def analyze_audio(path, original_name):
         'channel_rms_dbfs': [round(db20(x), 3) for x in rms_ch],
         'measurement_notes': [
             'Integrated LUFS uses a BS.1770/EBU R128-style meter (pyloudnorm).',
-            'True Peak is a 4x oversampled estimate; encoder-dependent inter-sample peaks may differ.',
-            'LRA is an approximation from 3-second blocks, not a certified EBU Tech 3342 implementation.',
+            'True Peak is estimated by 16x polyphase FIR interpolation (dBTP); it follows the ITU-R BS.1770-5 Annex 2 oversampling approach but is not a bit-exact implementation of its illustrative 4-phase FIR coefficients.',
+            'LRA uses ungated 3-second BS.1770 K-weighted short-term loudness at 10 Hz, followed by EBU Tech 3342 absolute/relative gating and nearest-index P10/P95.',
+            'LRA values for programmes shorter than 60 seconds should be interpreted cautiously; very short files may not yield a stable descriptor.',
             'Tempo is an algorithmic estimate and must be checked against musical meter and listening.',
             'Relative band energy is descriptive; it is not an EQ curve or a mastering-quality score.'
         ]
