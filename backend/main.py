@@ -2536,6 +2536,8 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
            'source_sha256':digest,'model_name':model_name,'stems':{
              name:{**meta,'download_url':f'/api/source-separation/jobs/{job_id}/stems/{name}'}
              for name,meta in stem_records.items()},'separation_note':note}
+  except HTTPException:
+   raise
   except Exception as exc:
    owner=_request_owner(request)
    with conn() as c:
