@@ -13,6 +13,7 @@ def prepare_authenticated_client(monkeypatch, tmp_path):
     database = tmp_path / "owner-scope.sqlite3"
     monkeypatch.setattr(main, "DB", database)
     monkeypatch.setattr(auth_routes, "DATABASE_PATH", database)
+    monkeypatch.setattr(auth_routes, "_connection", main.conn)
     monkeypatch.setenv("TNMAA_ENFORCE_AUTH", "1")
     main.init_db()
     connection = main.conn()
@@ -44,8 +45,8 @@ def prepare_authenticated_client(monkeypatch, tmp_path):
     connection.commit()
     connection.close()
     client = TestClient(main.app, base_url="https://testserver")
-    client.cookies.set("tnmaa_session", issued["token"], domain="testserver", path="/")
-    client.cookies.set("tnmaa_csrf", "csrf-token", domain="testserver", path="/")
+    client.cookies.set("tnmaa_session", issued["token"])
+    client.cookies.set("tnmaa_csrf", "csrf-token")
     return client
 
 
