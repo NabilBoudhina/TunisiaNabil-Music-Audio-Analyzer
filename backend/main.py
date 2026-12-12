@@ -31,12 +31,12 @@ import asyncio, socket, logging, urllib.request, urllib.parse
 from .worker_supervisor import run_worker_with_retries, default_worker_command
 from .job_claims import claim_job_fenced, ensure_lease_columns, renew_lease, release_lease
 logger=logging.getLogger('tnmaa.api')
-from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR
+from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR, CORS_ALLOWED_ORIGINS
 
 ROOT=Path(__file__).resolve().parent.parent
 DB=DATABASE_PATH; DB.parent.mkdir(parents=True, exist_ok=True)
 app=FastAPI(title=APP_NAME,version=APP_VERSION)
-app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['*'])
+app.add_middleware(\n    CORSMiddleware,\n    allow_origins=CORS_ALLOWED_ORIGINS,\n    allow_credentials=True,\n    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],\n    allow_headers=['Content-Type', 'Authorization', 'X-CSRF-Token'],\n)
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 
 from core.database import SQLiteDatabase
