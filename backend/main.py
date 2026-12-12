@@ -419,13 +419,16 @@ async def analyze(file:UploadFile=File(...),advanced:bool=True,request:Request=N
  try:
   with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: temp=tmp.name
   await _write_upload_limited(file, Path(temp))
-  result=analyze_audio(temp,file.filename or 'audio')
-  if advanced:
-   try:
-    result['advanced']=analyze_advanced(temp)
-    try: result['musicology']=analyze_maqam_profile(temp)
-    except Exception as maqam_exc: result['musicology_error']=str(maqam_exc)
-   except Exception as exc: result['advanced_error']=str(exc)
+  def _analyze_audio_bundle():
+   result=analyze_audio(temp,file.filename or 'audio')
+   if advanced:
+    try:
+     result['advanced']=analyze_advanced(temp)
+     try: result['musicology']=analyze_maqam_profile(temp)
+     except Exception as maqam_exc: result['musicology_error']=str(maqam_exc)
+    except Exception as exc: result['advanced_error']=str(exc)
+   return result
+  result=await _run_music_analysis(_analyze_audio_bundle)
   return store_result(result,_request_owner(request))
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Audio analysis failed: {exc}')
@@ -510,7 +513,7 @@ async def intelligent_music_analysis(file:UploadFile=File(...)):
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  result=analyze_intelligent_music(temp)
+  result=await _run_music_analysis(analyze_intelligent_music,temp)
   result['file_name']=file.filename or 'audio'
   return result
  except HTTPException: raise
@@ -530,7 +533,7 @@ async def rhythm_pattern_analysis(file:UploadFile=File(...), beats_per_bar:int=F
   if reference_pattern.strip():
    try: pattern=[float(x.strip()) for x in reference_pattern.split(',') if x.strip()]
    except ValueError: raise HTTPException(400,'Reference pattern must be comma-separated numeric weights.')
-  result=analyze_rhythm_pattern(temp,beats_per_bar=beats_per_bar,subdivisions=subdivisions,reference_pattern=pattern)
+  result=await _run_music_analysis(analyze_rhythm_pattern,temp,beats_per_bar=beats_per_bar,subdivisions=subdivisions,reference_pattern=pattern)
   result['file_name']=file.filename or 'audio'
   return result
  except HTTPException: raise
@@ -546,7 +549,7 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  vocal=analyze_vocal_stem(temp)
+  vocal=await _run_music_analysis(analyze_vocal_stem,temp)
   result=analyze_ornamentation_events(vocal.get('note_events',[]))
   result['file_name']=file.filename or 'vocal_stem'
   result['pitch_tracking_method']=vocal.get('method')
@@ -576,7 +579,7 @@ async def analyze_vocal(file:UploadFile=File(...)):
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  result=analyze_vocal_stem(temp)
+  result=await _run_music_analysis(analyze_vocal_stem,temp)
   result['file_name']=file.filename or 'vocal_stem'
   return result
  except HTTPException: raise
@@ -2017,7 +2020,7 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
  try:
   temp=await _limited_temp_upload(file,suffix)
   digest=_sha256_file(Path(temp))
-  features=extract_timbre_segment_features(temp,start_s,end_s)
+  features=await _run_music_analysis(extract_timbre_segment_features,temp,start_s,end_s)
   owner=_request_owner(request)
   with conn() as c:
    if owner:
@@ -2299,7 +2302,7 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
     training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
   if training_match:
    raise HTTPException(409,'This exact source file exists in the training dataset. External test recordings must be independent.')
-  features=extract_timbre_segment_features(temp,start_s,end_s)
+  features=await _run_music_analysis(extract_timbre_segment_features,temp,start_s,end_s)
   with conn() as c:
    if owner:
     from .ownership import require_owner_column, OwnershipSchemaUnavailable
