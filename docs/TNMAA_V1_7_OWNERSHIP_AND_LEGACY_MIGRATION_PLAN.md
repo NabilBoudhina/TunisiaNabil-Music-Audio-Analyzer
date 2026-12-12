@@ -182,3 +182,23 @@ This is a useful additive foundation, but **it is not yet a complete multi-user 
 
 Accordingly, do not treat successful application of V1.7.0/V1.7.1 as enabling account isolation. The migration remains opt-in and must only be run against a verified backup after the table classification and legacy ownership policy are approved. Before any Preview rollout, add tests proving that an existing database with legacy rows can be migrated without modifying analysis JSON or row identifiers, that a second run is idempotent, and that failures roll back atomically.
 
+## 12. Route and worker code inspection (development branch)
+
+A static inspection of `backend/main.py` on the development branch confirms the following concrete gaps. These are code-path findings, not assumptions about the deployed runtime:
+
+1. `_request_owner()` returns `None` when no authenticated user is attached to the request. Several private routes interpret that value as legacy single-workspace mode and execute unscoped SQL. This affects analysis listing/detail, pairwise and relative comparison, annotations, project/session operations and some export paths. Enabling middleware must be paired with removal of these fallbacks; middleware configuration alone is not a substitute for scoped queries.
+2. The background job creation endpoint `POST /api/analyze/jobs` does not accept a `Request` or persist an owner on the `analysis_jobs` row. `GET /api/analyze/jobs/{job_id}` also has no principal and fetches a job by ID alone. The worker's result persistence path therefore cannot prove that the output belongs to the initiating account.
+3. `PATCH /api/analyses/{analysis_id}/annotations` has no `Request` parameter and selects/updates the analysis by ID alone.
+4. Project-analysis and session creation code validates child analysis ownership when an owner exists, but the legacy fallback branch remains unscoped. Multi-user rollout must make a missing principal fail closed and validate ownership in the same transaction as each link write.
+5. The migration's nullable owner columns do not fix any of the above route behavior. Existing NULL-owner rows and newly created job rows must remain inaccessible to ordinary accounts until an explicit legacy-data policy and ownership assignment process is approved.
+
+### Required implementation order before enabling multi-user mode
+
+- Introduce a shared principal dependency that returns 401 when private routes have no authenticated principal in multi-user mode.
+- Update every private handler to require that dependency; eliminate `if owner ... else unscoped SELECT/UPDATE/DELETE` branches for private resources.
+- Add `owner_user_id` to job creation, job polling, retry/cancel operations, worker context and result insertion; authorize job access by both job ID and owner.
+- Add request/principal checks and owner-scoped SQL to annotation read-modify-write, using a transaction to avoid time-of-check/time-of-use gaps.
+- Add two-account tests for analyses, annotations, projects, sessions, jobs, comparisons and exports, including cross-owner IDs and NULL-owner legacy records.
+- Keep shared benchmarks and research datasets on explicit public/curator/reviewer policies rather than treating every table as ordinary private user content.
+
+No application code, database, environment variable, OAuth configuration, or Production service was changed as part of this inspection. These findings reinforce the current HOLD decision.
