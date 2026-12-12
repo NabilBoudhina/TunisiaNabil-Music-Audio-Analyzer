@@ -106,3 +106,6 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 .audio-youtube-import .note,.audio-youtube-import .status{font-size:12px;line-height:1.65;color:var(--muted)}
 .audio-youtube-import .history-row{gap:10px}
 @media(max-width:650px){.audio-youtube-row{grid-template-columns:1fr}.audio-youtube-row button{width:100%}}
+
+/* Music-first layout: YouTube is a separate, optional final module. */
+.youtube-optional-panel{margin-top:1.5rem}.youtube-optional-details{border:1px solid var(--line,#34445c);border-radius:14px;padding:1rem;background:rgba(255,255,255,.02)}.youtube-optional-details>summary{cursor:pointer;font-weight:700;padding:.35rem;list-style-position:inside}.youtube-optional-content{display:grid;gap:1rem;margin-top:1rem}.youtube-optional-content>.audio-youtube-import,.youtube-optional-content>.youtube-tools,.youtube-optional-content>.youtube-ads-tools,.youtube-optional-content>.youtube-impact-tools,.youtube-optional-content>.youtube-retention-tools{margin-top:0}
