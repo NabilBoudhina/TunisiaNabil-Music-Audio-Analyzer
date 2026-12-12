@@ -1722,36 +1722,51 @@ def review_timbre_annotation(annotation_id: int, status: str = Form(...), review
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.post('/api/dataset/multi-instrument-labels')
-def create_multi_instrument_label(annotation_id: int = Form(...), instrument_label: str = Form(...), confidence: float = Form(1.0), annotator: str = Form(''), evidence_note: str = Form('')):
+def create_multi_instrument_label(annotation_id: int = Form(...), instrument_label: str = Form(...), confidence: float = Form(1.0), annotator: str = Form(''), evidence_note: str = Form(''),request:Request=None):
  label=instrument_label.strip()
  if not label or len(label)>120: raise HTTPException(422,'instrument_label must contain 1–120 characters')
  if not 0 <= confidence <= 1: raise HTTPException(422,'confidence must be between 0 and 1')
+ owner=_request_owner(request)
  with conn() as c:
-  parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
+  if owner: parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=? AND owner_user_id=?',(annotation_id,owner)).fetchone()
+  else: parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
   if not parent: raise HTTPException(404,'Training segment annotation not found')
   try:
-   cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at) VALUES(?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now()))
+   if owner: cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at,owner_user_id) VALUES(?,?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now(),owner))
+   else: cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at) VALUES(?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now()))
   except sqlite3.IntegrityError:
    raise HTTPException(409,'This instrument label already exists for the selected segment')
  return {'label_id':cur.lastrowid,'annotation_id':annotation_id,'instrument_label':label,'confidence':confidence,'review_status':'pending','notice':'Human-supplied instrument presence label. It is excluded from model evaluation until accepted by a reviewer.'}
 
 @app.get('/api/dataset/multi-instrument-labels')
-def list_multi_instrument_labels():
+def list_multi_instrument_labels(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
+  if owner:
+   rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
+                    FROM multi_instrument_presence_labels l JOIN timbre_dataset_annotations a ON a.id=l.annotation_id AND a.owner_user_id=?
+                    LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE l.owner_user_id=? ORDER BY l.id DESC''',(owner,owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
                     FROM multi_instrument_presence_labels l JOIN timbre_dataset_annotations a ON a.id=l.annotation_id
                     LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY l.id DESC''').fetchall()
  return [dict(r) for r in rows]
 
 @app.patch('/api/dataset/multi-instrument-labels/{label_id}/review')
-def review_multi_instrument_label(label_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_multi_instrument_label(label_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''),request:Request=None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=?',(label_id,)).fetchone()
-  if not exists: raise HTTPException(404,'Multi-instrument label not found')
-  c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id))
+  if owner:
+   exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=? AND owner_user_id=?',(label_id,owner)).fetchone()
+   if not exists: raise HTTPException(404,'Multi-instrument label not found')
+   c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=? AND owner_user_id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id,owner))
+  else:
+   exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=?',(label_id,)).fetchone()
+   if not exists: raise HTTPException(404,'Multi-instrument label not found')
+   c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id))
  return {'label_id':label_id,'review_status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 def _accepted_multilabel_rows(c):
