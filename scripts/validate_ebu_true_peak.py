@@ -74,6 +74,26 @@ def validate_case(case_number: int, path: str | None) -> dict:
 
 def build_report(fixtures: dict[int, str | None]) -> dict:
     cases = [validate_case(number, fixtures.get(number)) for number in range(20, 24)]
+
+    # Cases 20–23 are four distinct 4*fs downsampling offsets. Reusing the
+    # same file for multiple case slots must never produce four apparent passes.
+    seen_hashes: dict[str, int] = {}
+    for case in cases:
+        if case.get("status") != "PASS":
+            continue
+        digest = case.get("sha256")
+        if digest in seen_hashes:
+            previous = seen_hashes[digest]
+            case["status"] = "ERROR"
+            case["reason"] = (
+                f"Fixture content duplicates case {previous}; cases 20–23 "
+                "must be supplied as four distinct offset signals"
+            )
+            case.pop("measured_dbtp", None)
+            case.pop("difference_db", None)
+        else:
+            seen_hashes[digest] = case["case"]
+
     statuses = [case["status"] for case in cases]
     return {
         "report": "TNMAA EBU Tech 3341 True Peak cases 20–23",
