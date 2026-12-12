@@ -514,7 +514,7 @@ def compare(payload:dict,request:Request):
  return {'reference':{'id':ref_id,'file_name':a['file_name']},'experimental':{'id':exp_id,'file_name':b['file_name']},**comparison(a,b)}
 
 @app.post('/api/compare/relative')
-def relative_analysis_comparison(payload:dict,request:Request):
+def relative_analysis_comparison(payload:dict,request:Request=None):
  ids=payload.get('analysis_ids')
  reference_id=payload.get('reference_id')
  if not isinstance(ids,list) or not ids:
