@@ -129,7 +129,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   const benchmark=main.querySelector('.project-management > .project-workspace')?.parentElement?.querySelector('.benchmark-box');
   if(hero && upload) hero.insertAdjacentElement('afterend',upload);
   if(upload && library) upload.insertAdjacentElement('afterend',library);
-  if(modules && benchmark) modules.insertAdjacentElement('afterend',benchmark);
+  if(library && benchmark) library.insertAdjacentElement('afterend',benchmark);
+  else if(upload && benchmark) upload.insertAdjacentElement('afterend',benchmark);
 });
 </script>
 <script src="/app.js"></script><script>
