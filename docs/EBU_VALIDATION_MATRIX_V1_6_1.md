@@ -22,7 +22,7 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 
 ## 3. What the current CI result proves
 
-The CI run for commit `03aa04329a0a8bb2d9a3c31e33e2c4915b420404` completed with **258 passed, 0 failed, 6 warnings** in 20.12 seconds. The source-package workflow also succeeded. This includes the duplicate-fixture guard and LRA 48 kHz input checks; it does not establish that the missing official programme fixtures or Tech 3341 cases 20–23 pass.
+The current branch-head commit `23d2c40a6d5127fa88877fde00732f28466a74c2` completed GitHub Actions run #49002853845 with **258 passed, 0 failed, 6 warnings** in 20.37 seconds. The source-package workflow #49002853798 also succeeded on the same commit. The six warnings include dependency/API deprecations; they do not represent failed tests. This CI result verifies the automated test suite on the current commit, including fixture-input guards and LRA input checks. It does not establish that the missing official programme fixtures or Tech 3341 cases 20–23 pass.
 
 ## 4. Known implementation qualifications
 
