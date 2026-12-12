@@ -1057,12 +1057,29 @@ def benchmark_report_pdf(set_id:int,lang:str='ar'):
     return Response(content=content,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="{safe_name}"'})
 
 @app.post('/api/benchmark-tracks/{track_id}/link-analysis')
-def link_benchmark_analysis(track_id:int,payload:dict):
+def link_benchmark_analysis(track_id:int,payload:dict,request:Request=None):
  analysis_id=payload.get('analysis_id')
  if not isinstance(analysis_id,int) or analysis_id<=0: raise HTTPException(400,'analysis_id must be a positive integer')
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM analyses WHERE id=?',(analysis_id,)).fetchone(): raise HTTPException(404,'Analysis not found')
-  cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=?',(analysis_id,track_id))
+  if owner:
+   # A private analysis may only be linked to a benchmark track owned by
+   # the same account. Shared/legacy corpus tracks require a future explicit
+   # curator policy; do not silently permit cross-account linking.
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try:
+    require_owned_record(c,'benchmark_tracks',track_id,owner)
+    require_owned_record(c,'analyses',analysis_id,owner)
+   except OwnershipSchemaUnavailable as exc:
+    raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound:
+    raise HTTPException(404,'Benchmark track or analysis not found')
+   cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=? AND owner_user_id=?',(analysis_id,track_id,owner))
+  else:
+   # Backward-compatible single-workspace mode; authenticated requests never
+   # fall through to this unscoped branch.
+   if not c.execute('SELECT 1 FROM analyses WHERE id=?',(analysis_id,)).fetchone(): raise HTTPException(404,'Analysis not found')
+   cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=?',(analysis_id,track_id))
   if not cur.rowcount: raise HTTPException(404,'Benchmark track not found')
   row=c.execute('SELECT bt.*,a.file_name AS linked_file_name FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.id=?',(track_id,)).fetchone()
  return dict(row)
