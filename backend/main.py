@@ -45,6 +45,7 @@ app.add_middleware(
 )
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_AUDIO_BATCH_FILES = 28
 MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
 # Keep heavyweight Demucs work off the ASGI event loop and serialize it on small instances.
 SOURCE_SEPARATION_SEMAPHORE = asyncio.Semaphore(1)
@@ -563,7 +564,7 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
 @app.post('/api/analyze-batch')
 async def analyze_batch(files:list[UploadFile]=File(...),advanced:bool=True,request:Request=None):
  if not files: raise HTTPException(400,'Upload at least one audio file')
- if len(files)>12: raise HTTPException(400,'Maximum 12 files per batch')
+ if len(files)>MAX_AUDIO_BATCH_FILES: raise HTTPException(400,f'Maximum {MAX_AUDIO_BATCH_FILES} files per batch')
  total_bytes=sum(_uploaded_size(file) for file in files)
  if total_bytes>MAX_AUDIO_BATCH_UPLOAD_BYTES:
   raise HTTPException(413,'Combined audio batch exceeds the 120 MiB total upload limit')
