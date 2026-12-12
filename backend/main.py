@@ -50,6 +50,36 @@ from .auth_routes import router as auth_router
 
 app.include_router(auth_router)
 
+@app.middleware("http")
+async def enforce_authenticated_api_access(request, call_next):
+    """Opt-in global API gate; enable with TNMAA_ENFORCE_AUTH=1 after migration."""
+    if os.environ.get("TNMAA_ENFORCE_AUTH", "").strip().lower() not in {"1", "true", "yes"}:
+        return await call_next(request)
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/health" or path.startswith("/api/auth/") or request.method == "OPTIONS":
+        return await call_next(request)
+    from fastapi.responses import JSONResponse
+    from .auth_routes import resolve_current_user
+    from fastapi import HTTPException
+    try:
+        user = resolve_current_user(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        csrf_cookie = request.cookies.get("tnmaa_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        origin = request.headers.get("origin", "")
+        if not csrf_cookie or not csrf_header or not secrets.compare_digest(csrf_cookie, csrf_header):
+            return JSONResponse({"detail": "CSRF validation failed"}, status_code=403)
+        if origin:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(origin)
+            if parsed.scheme != "https" or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+                return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
+    request.state.user = user
+    return await call_next(request)
+
+
 def conn():
  # Resolve DB at call time so tests and runtime overrides remain effective.
  return SQLiteDatabase(DB).connect()
