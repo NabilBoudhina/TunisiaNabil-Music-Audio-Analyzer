@@ -2030,17 +2030,7 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
  job_root.mkdir(parents=True,exist_ok=True)
  source_path=job_root/('source'+suffix)
  try:
-  size=0
-  with source_path.open('wb') as target:
-   while True:
-    chunk=await file.read(1024*1024)
-    if not chunk: break
-    size+=len(chunk)
-    if size>250*1024*1024:
-     raise HTTPException(413,'Source audio exceeds the 250 MB limit.')
-    target.write(chunk)
-  if size==0: raise HTTPException(400,'Uploaded audio is empty.')
-  digest=hashlib.sha256(source_path.read_bytes()).hexdigest()
+  size,digest=await _write_upload_limited(file,source_path)
   try:
    result=separate_audio(source_path,job_root/'separated',model_name,timeout_s=1800)
    stem_records={}
