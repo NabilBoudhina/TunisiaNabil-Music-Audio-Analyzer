@@ -588,32 +588,46 @@ def _utc_now():
  return datetime.now(timezone.utc).isoformat()
 
 @app.get('/api/projects')
-def list_projects():
+def list_projects(request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""").fetchall()
+  if owner:
+   rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id AND s.owner_user_id=?) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id AND pa.owner_user_id=? WHERE p.owner_user_id=? GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""",(owner,owner,owner)).fetchall()
+  else:
+   rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""").fetchall()
  return [dict(r) for r in rows]
 
 @app.post('/api/projects')
-def create_project(payload:dict):
+def create_project(payload:dict,request:Request):
  name=str(payload.get('name','')).strip(); description=str(payload.get('description','')).strip()
  if not name or len(name)>120: raise HTTPException(400,'Project name is required and must be 120 characters or fewer')
  if len(description)>4000: raise HTTPException(400,'Project description is too long')
  now=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at) VALUES(?,?,?,?)',(name,description,now,now))
+  if owner:
+   cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?)',(name,description,now,now,owner))
+  else:
+   cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at) VALUES(?,?,?,?)',(name,description,now,now))
   return dict(c.execute('SELECT * FROM projects WHERE id=?',(cur.lastrowid,)).fetchone())
 
 @app.get('/api/projects/{project_id}')
-def get_project(project_id:int):
+def get_project(project_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+  if owner:
+   project=c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY pa.added_at DESC',(owner,project_id,owner)).fetchall()
+   sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? AND owner_user_id=? ORDER BY created_at DESC',(project_id,owner)).fetchall()
+  else:
+   project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+   ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY pa.added_at DESC',(project_id,)).fetchall()
+   sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at DESC',(project_id,)).fetchall()
   if not project: raise HTTPException(404,'Project not found')
-  ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY pa.added_at DESC',(project_id,)).fetchall()
-  sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at DESC',(project_id,)).fetchall()
  return {'project':dict(project),'analyses':[dict(r) for r in ars],'sessions':[{**dict(r),'analysis_ids':json.loads(r['analysis_ids_json'])} for r in sessions]}
 
 @app.patch('/api/projects/{project_id}')
-def update_project(project_id:int,payload:dict):
+def update_project(project_id:int,payload:dict,request:Request):
  fields={k:payload[k] for k in ('name','description') if k in payload}
  if 'name' in fields:
   fields['name']=str(fields['name']).strip()
@@ -623,16 +637,29 @@ def update_project(project_id:int,payload:dict):
   if len(fields['description'])>4000: raise HTTPException(400,'Project description is too long')
  if not fields: raise HTTPException(400,'No editable fields supplied')
  fields['updated_at']=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-  c.execute('UPDATE projects SET '+', '.join(f'{k}=?' for k in fields)+' WHERE id=?',(*fields.values(),project_id))
+  if owner:
+   exists=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+  else:
+   exists=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+  if not exists: raise HTTPException(404,'Project not found')
+  where=' WHERE id=? AND owner_user_id=?' if owner else ' WHERE id=?'
+  params=(*fields.values(),project_id,owner) if owner else (*fields.values(),project_id)
+  c.execute('UPDATE projects SET '+', '.join(f'{k}=?' for k in fields)+where,params)
+  if owner:
+   return dict(c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone())
   return dict(c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone())
 
 @app.delete('/api/projects/{project_id}')
-def delete_project(project_id:int):
+def delete_project(project_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
   c.execute('PRAGMA foreign_keys=ON')
-  cur=c.execute('DELETE FROM projects WHERE id=?',(project_id,))
+  if owner:
+   cur=c.execute('DELETE FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner))
+  else:
+   cur=c.execute('DELETE FROM projects WHERE id=?',(project_id,))
   if not cur.rowcount: raise HTTPException(404,'Project not found')
  return {'deleted':True,'project_id':project_id,'note':'Project links and sessions were deleted; source analyses were preserved.'}
 
