@@ -66,3 +66,35 @@ def test_audio_batch_rejects_aggregate_size_before_processing(monkeypatch):
         asyncio.run(main.analyze_batch(files=uploads, request=None))
 
     assert error.value.status_code == 413
+
+
+def test_audio_batch_rejects_more_than_28_files_before_processing(monkeypatch):
+    uploads = [
+        UploadFile(filename=f"track-{index}.mp3", file=io.BytesIO(b"x"))
+        for index in range(main.MAX_AUDIO_BATCH_FILES + 1)
+    ]
+
+    async def unexpected_analyze(*args, **kwargs):
+        pytest.fail("Batch processing must not start above the configured file-count limit")
+
+    monkeypatch.setattr(main, "analyze", unexpected_analyze)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.analyze_batch(files=uploads, request=None))
+
+    assert error.value.status_code == 400
+    assert "28 files" in error.value.detail
+
+
+def test_audio_batch_accepts_configured_file_count_when_under_aggregate_limit(monkeypatch):
+    uploads = [
+        UploadFile(filename=f"track-{index}.mp3", file=io.BytesIO(b"x"))
+        for index in range(main.MAX_AUDIO_BATCH_FILES)
+    ]
+    async def fake_analyze(file, advanced, request):
+        return {"file_name": file.filename}
+
+    monkeypatch.setattr(main, "analyze", fake_analyze)
+    result = asyncio.run(main.analyze_batch(files=uploads, request=None))
+
+    assert result["count"] == 28
+    assert len(result["results"]) == 28
