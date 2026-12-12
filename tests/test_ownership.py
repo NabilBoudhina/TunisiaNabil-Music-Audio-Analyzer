@@ -5,6 +5,8 @@ import pytest
 from backend.migrations.v1_7_0_google_identity import upgrade
 from backend.ownership import (
     OwnedResourceNotFound,
+    OwnershipSchemaUnavailable,
+    require_owner_column,
     fetch_owned_record,
     require_owned_record,
     same_owner,
@@ -36,6 +38,25 @@ def db():
     )
     yield connection
     connection.close()
+
+
+def test_owner_schema_guard_accepts_migrated_table(db):
+    require_owner_column(db, "analyses")
+
+
+def test_owner_schema_guard_fails_closed_for_legacy_table():
+    connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE analyses (id INTEGER PRIMARY KEY, file_name TEXT)"
+    )
+    with pytest.raises(OwnershipSchemaUnavailable, match="migration is required"):
+        require_owner_column(connection, "analyses")
+    connection.close()
+
+
+def test_owner_schema_guard_rejects_unapproved_table(db):
+    with pytest.raises(ValueError):
+        require_owner_column(db, "analyses; DROP TABLE users")
 
 
 def test_owner_can_fetch_own_record(db):
