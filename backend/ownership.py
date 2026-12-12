@@ -64,6 +64,7 @@ def fetch_owned_record(
         raise ValueError("Authenticated owner_user_id is required")
     if resource_id is None:
         return None
+    require_owner_column(connection, table)
     id_column = OWNED_RESOURCE_TABLES[table]
     return connection.execute(
         f'SELECT * FROM "{table}" WHERE "{id_column}"=? AND owner_user_id=?',
