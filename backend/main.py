@@ -2330,8 +2330,17 @@ def list_external_test_runs(request: Request):
  return output
 
 @app.get('/api/dataset/timbre-annotations.csv')
-def export_timbre_annotations_csv():
- with conn() as c: rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id''').fetchall()
+def export_timbre_annotations_csv(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations'); require_owner_column(c,'timbre_annotation_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id''',(owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id''').fetchall()
  if not rows: raise HTTPException(404,'No manually annotated timbre segments are available yet')
  buf=io.StringIO(newline=''); writer=csv.writer(buf)
  writer.writerow(['annotation_id','created_at_utc','file_name','file_sha256','start_s','end_s','instrument_family','instrument_label','annotator','annotation_source','notes','review_status','reviewer','review_note','feature_name','feature_value'])
