@@ -1105,7 +1105,7 @@ def _save_youtube_snapshot(item, source='manual', filename='', notes='', owner_u
         elif item.get('benchmark_track_id') is not None:
             if not c.execute('SELECT id FROM benchmark_tracks WHERE id=?',(item['benchmark_track_id'],)).fetchone():
                 raise HTTPException(404,'Benchmark track not found')
-        existing=c.execute('SELECT id,benchmark_track_id,owner_user_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
+        existing=c.execute('SELECT id,benchmark_track_id,owner_user_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone() if owner_user_id else c.execute('SELECT id,benchmark_track_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
         if existing:
             if owner_user_id and existing['owner_user_id'] != owner_user_id:
                 raise HTTPException(404,'YouTube video not found')
@@ -1127,10 +1127,14 @@ def _save_youtube_snapshot(item, source='manual', filename='', notes='', owner_u
                 raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
         columns=','.join(_YT_FIELDS); values=','.join('?' for _ in _YT_FIELDS)
         params=[item.get(k) for k in _YT_FIELDS]
+        updates=','.join(k+'=excluded.'+k for k in _YT_FIELDS)
         if owner_user_id:
-            c.execute(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at,owner_user_id) VALUES(?,?,{values},?,?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at WHERE youtube_metric_snapshots.owner_user_id=excluded.owner_user_id',[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now,owner_user_id])
+            sql=(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at,owner_user_id) VALUES(?,?,{values},?,?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET '+updates+',data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at WHERE youtube_metric_snapshots.owner_user_id=excluded.owner_user_id')
+            args=[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now,owner_user_id]
         else:
-            c.execute(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at) VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at',[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now])
+            sql=(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at) VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET '+updates+',data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at')
+            args=[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now]
+        c.execute(sql,args)
         query='SELECT * FROM youtube_metric_snapshots WHERE video_id=? AND snapshot_date=?'; args=[item['video_id'],item['snapshot_date']]
         if owner_user_id: query+=' AND owner_user_id=?'; args.append(owner_user_id)
         row=c.execute(query,args).fetchone()
