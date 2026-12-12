@@ -1,6 +1,9 @@
 import sqlite3
 
 import pytest
+from types import SimpleNamespace
+
+import backend.main as main
 
 from backend.migrations.v1_7_0_google_identity import upgrade
 from backend.ownership import (
@@ -95,3 +98,62 @@ def test_related_records_must_share_one_nonempty_owner():
     assert not same_owner("u1", "u2")
     assert not same_owner("u1", None)
     assert not same_owner("u1")
+
+
+def test_authenticated_benchmark_link_requires_same_owner(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE analyses (id INTEGER PRIMARY KEY, created_at TEXT, file_name TEXT, result_json TEXT)"
+    )
+    connection.execute(
+        """CREATE TABLE benchmark_tracks (
+            id INTEGER PRIMARY KEY, benchmark_set_id INTEGER, year INTEGER,
+            linked_analysis_id INTEGER, role TEXT
+        )"""
+    )
+    upgrade(connection)
+    for user_id, subject in (("u1", "s1"), ("u2", "s2")):
+        connection.execute(
+            """INSERT INTO users
+               (id, oidc_issuer, google_sub, email, email_verified, status, created_at, updated_at)
+               VALUES(?, 'https://accounts.google.com', ?, '', 1, 'active', 't', 't')""",
+            (user_id, subject),
+        )
+    connection.execute(
+        "INSERT INTO analyses(id,created_at,file_name,result_json,owner_user_id) VALUES(1,'t','mine.mp3','{}','u1')"
+    )
+    connection.execute(
+        "INSERT INTO analyses(id,created_at,file_name,result_json,owner_user_id) VALUES(2,'t','theirs.mp3','{}','u2')"
+    )
+    connection.execute(
+        "INSERT INTO benchmark_tracks(id,benchmark_set_id,year,role,owner_user_id) VALUES(10,1,2025,'experimental','u1')"
+    )
+    monkeypatch.setattr(main, "conn", lambda: connection)
+    request = SimpleNamespace(state=SimpleNamespace(user={"user_id": "u1"}))
+
+    with pytest.raises(main.HTTPException) as exc:
+        main.link_benchmark_analysis(10, {"analysis_id": 2}, request)
+    assert exc.value.status_code == 404
+
+    result = main.link_benchmark_analysis(10, {"analysis_id": 1}, request)
+    assert result["linked_analysis_id"] == 1
+    connection.close()
+
+
+def test_authenticated_benchmark_link_fails_closed_without_owner_schema(monkeypatch):
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        "CREATE TABLE analyses (id INTEGER PRIMARY KEY, created_at TEXT, file_name TEXT, result_json TEXT)"
+    )
+    connection.execute(
+        "CREATE TABLE benchmark_tracks (id INTEGER PRIMARY KEY, linked_analysis_id INTEGER)"
+    )
+    monkeypatch.setattr(main, "conn", lambda: connection)
+    request = SimpleNamespace(state=SimpleNamespace(user={"user_id": "u1"}))
+
+    with pytest.raises(main.HTTPException) as exc:
+        main.link_benchmark_analysis(10, {"analysis_id": 1}, request)
+    assert exc.value.status_code == 503
+    connection.close()
