@@ -165,3 +165,20 @@ Until every applicable gate is evidenced, the public multi-user release decision
 ## 10. Explicit non-actions in this plan
 
 This document does not modify application code, database schema, environment variables, Google OAuth settings, Render plan, Production service, or existing user data. It is a design and test sequence to guide the next isolated implementation steps.
+
+
+## 11. Review of the existing V1.7.0 identity migration (static inspection)
+
+The current `backend/migrations/v1_7_0_google_identity.py` was inspected after this plan was drafted. It creates identity/session/audit tables and adds nullable `owner_user_id` columns to the tables listed in `OWNED_TABLES`. It intentionally leaves legacy ownership NULL and does not automatically claim old records.
+
+This is a useful additive foundation, but **it is not yet a complete multi-user ownership migration**:
+
+1. It does not create a workspace/tenant or membership/role model.
+2. It adds nullable owner columns only; it does not backfill or classify legacy rows, and it does not make private records inaccessible when owner is NULL.
+3. It does not create composite constraints proving that a child record and its parent share the same owner/workspace.
+4. The migration includes shared/research tables such as benchmark and dataset tables in the same generic owner-column list, although their access model must first be decided. Adding an owner column alone does not establish the correct public/curator/reviewer policy.
+5. It does not update route SQL, job workers, artifact paths, or export/download authorization.
+6. It does not demonstrate backup/restore, migration rollback, two-user authorization tests, or persistent storage.
+
+Accordingly, do not treat successful application of V1.7.0/V1.7.1 as enabling account isolation. The migration remains opt-in and must only be run against a verified backup after the table classification and legacy ownership policy are approved. Before any Preview rollout, add tests proving that an existing database with legacy rows can be migrated without modifying analysis JSON or row identifiers, that a second run is idempotent, and that failures roll back atomically.
+
