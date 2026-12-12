@@ -116,3 +116,35 @@ def test_ebu_tech3342_minimum_requirement_tone_signals():
             f"EBU test levels {levels}: expected {expected_lra} +/- 1 LU, "
             f"measured {measured_lra:.3f} LU"
         )
+
+
+def test_k_weighting_uses_public_filter_api_and_reference_coefficients():
+    filters = analyzer._k_weighting_filters(48000)
+    assert len(filters) == 2
+    expected = [
+        (
+            [1.5351828863637502, -2.691804030199196, 1.198426263333146],
+            [1.0, -1.6906995865986896, 0.7325047060963897],
+        ),
+        (
+            [0.9950442970178917, -1.9900885940357833, 0.9950442970178917],
+            [1.0, -1.990076284018423, 0.9901009040531438],
+        ),
+    ]
+    for filter_stage, (expected_b, expected_a) in zip(filters, expected):
+        np.testing.assert_allclose(filter_stage.b, expected_b, rtol=0, atol=1e-12)
+        np.testing.assert_allclose(filter_stage.a, expected_a, rtol=0, atol=1e-12)
+
+
+def test_short_term_loudness_does_not_access_meter_private_filters(monkeypatch):
+    class MeterWithoutPrivateFilters:
+        def __init__(self, sr):
+            raise AssertionError("Short-term LRA must not instantiate Meter")
+
+    monkeypatch.setattr(analyzer.pyln, "Meter", MeterWithoutPrivateFilters)
+    sr = 8000
+    time = np.arange(sr * 3, dtype=np.float64) / sr
+    tone = 0.1 * np.sin(2 * np.pi * 1000 * time)
+    values = analyzer.short_term_loudness_ebu(tone[np.newaxis, :], sr)
+    assert values.size > 0
+    assert np.all(np.isfinite(values))
