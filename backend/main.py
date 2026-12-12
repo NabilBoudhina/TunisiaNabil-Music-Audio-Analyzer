@@ -1275,6 +1275,7 @@ def import_youtube_ads_csv(file:UploadFile=File(...),request:Request=None):
                   source_file_name=excluded.source_file_name,created_at=excluded.created_at
                   WHERE youtube_ad_campaign_daily.owner_user_id=excluded.owner_user_id""",
                   (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This ad-campaign key already exists under another account; data was not overwritten.')
             else:
                 c.execute("""INSERT INTO youtube_ad_campaign_daily
                   (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at)
@@ -1401,6 +1402,7 @@ def import_youtube_traffic_source_csv(file:UploadFile=File(...),request:Request=
               source_file_name=excluded.source_file_name,created_at=excluded.created_at
               WHERE youtube_traffic_source_daily.owner_user_id=excluded.owner_user_id""",
               (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This traffic-source key already exists under another account; data was not overwritten.')
             else:
                 c.execute("""INSERT INTO youtube_traffic_source_daily
                   (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at)
@@ -1527,6 +1529,7 @@ def import_youtube_retention_csv(file:UploadFile=File(...),request:Request=None)
               segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at
               WHERE youtube_retention_points.owner_user_id=excluded.owner_user_id""",
               (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This retention-point key already exists under another account; data was not overwritten.')
             else:
                 c.execute("""INSERT INTO youtube_retention_points
                   (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at)
@@ -1629,6 +1632,7 @@ def import_youtube_music_sections_csv(file:UploadFile=File(...),request:Request=
               energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at
               WHERE youtube_music_sections.owner_user_id=excluded.owner_user_id""",
               (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This music-section key already exists under another account; data was not overwritten.')
             else:
                 c.execute("""INSERT INTO youtube_music_sections
                   (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at)
