@@ -12,19 +12,31 @@ from datetime import datetime, timezone
 VERSION = "2026_12_12_google_identity_foundation"
 DESCRIPTION = "Create Google OIDC identity/session/audit tables and nullable ownership roots"
 
+# Every table holding private user data or a child record gets an explicit
+# owner column. Child ownership must be written from and checked against its
+# parent on every read/write; the column is a defence-in-depth invariant.
 OWNED_TABLES = (
     "analyses",
     "analysis_jobs",
     "source_separation_jobs",
+    "source_stem_analyses",
     "projects",
+    "project_analyses",
+    "analysis_sessions",
+    "benchmark_sets",
+    "benchmark_tracks",
+    "timbre_dataset_annotations",
+    "timbre_annotation_reviews",
+    "multi_instrument_presence_labels",
     "youtube_videos",
-    "youtube_ad_campaign_daily",
     "youtube_metric_snapshots",
+    "youtube_ad_campaign_daily",
     "youtube_traffic_source_daily",
     "youtube_retention_points",
     "youtube_music_sections",
-    "timbre_dataset_annotations",
+    "dataset_recording_metadata",
     "external_test_annotations",
+    "external_test_reviews",
     "external_test_runs",
 )
 
