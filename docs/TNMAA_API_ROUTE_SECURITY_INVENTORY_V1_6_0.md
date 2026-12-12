@@ -125,3 +125,30 @@ The 20 MiB limit is per file. `POST /api/analyze-batch` accepts up to 12 files, 
 ### 8.5 Release decision
 
 **HOLD remains in force.** Do not enable `TNMAA_ENFORCE_AUTH`, configure public Google sign-in, merge to `main`, or deploy Production based only on the successful Preview deployment and CI. Required next work is a route-by-route owner authorization layer, parent-child ownership tests with two synthetic users, reviewer/admin role enforcement, aggregate upload and resource limits, and verified persistent storage with backup/restore testing.
+
+
+---
+
+## 9. Upload-limit verification update — 2026-12-12 (V1.6.1 Preview)
+
+This section supersedes the aggregate-upload gap statement in §8.3 only for `POST /api/analyze-batch`; it does not close the broader resource-control gate.
+
+### 9.1 Verified implementation on commit `4b91abcdc508b9d6ab056f4507bd9a4ae336fed6`
+
+- Per-file audio streaming remains capped at 20 MiB by `_write_upload_limited`.
+- `MAX_AUDIO_BATCH_UPLOAD_BYTES` is set to 120 MiB. The `/api/analyze-batch` handler measures buffered upload sizes and rejects an aggregate exceeding that ceiling before invoking individual audio analysis.
+- The batch upload size helper preserves the file stream's current read position.
+- Regression tests cover stream-position preservation and rejection of an over-limit batch before analysis.
+- The complete Pytest workflow and V1.6.1 source-package workflow both completed successfully for this commit.
+- Render Preview deployment `dep-dcembn9qm0vc73bec16g` reached `live`; application startup completed and the root endpoint returned HTTP 200.
+
+### 9.2 Important boundary and remaining gaps
+
+- The 120 MiB aggregate check occurs after the multipart request has been parsed and file data buffered by the framework. It limits downstream processing, but is **not** a server-ingress/body-buffering limit. A tested request-body limit at the proxy/server boundary is still required.
+- `/api/musicology/compare-melodies` still needs a combined request-byte ceiling across its two files, in addition to per-file limits.
+- Audio duration, decoded sample count, codec/content validation, per-owner quota, global concurrency, queue backpressure, and processing timeouts remain unverified or incomplete.
+- No account-isolation or ownership control is added by this upload change.
+
+### 9.3 Release decision
+
+**HOLD remains in force.** The Preview deployment validates startup, not full real-audio workflow behavior, multi-user isolation, or Production readiness. Do not enable public multi-user access, live Google OAuth, or Production deployment based on this change.
