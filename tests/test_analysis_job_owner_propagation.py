@@ -11,7 +11,8 @@ def _job_database(path, *, ownership_columns=True):
     connection.execute(
         "CREATE TABLE analysis_jobs ("
         "id TEXT PRIMARY KEY, status TEXT NOT NULL, result_analysis_id INTEGER, "
-        "fencing_token INTEGER NOT NULL DEFAULT 0" + owner_column + ")"
+        "fencing_token INTEGER NOT NULL DEFAULT 0, last_error TEXT DEFAULT '', "
+        "updated_at TEXT" + owner_column + ")"
     )
     analysis_owner_column = ", owner_user_id TEXT" if ownership_columns else ""
     connection.execute(
