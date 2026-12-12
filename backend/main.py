@@ -45,6 +45,18 @@ app.add_middleware(
 )
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
+
+
+def _uploaded_size(upload: UploadFile) -> int:
+    \"\"\"Return the buffered upload size without changing its read position.\"\"\"
+    stream = upload.file
+    position = stream.tell()
+    try:
+        stream.seek(0, os.SEEK_END)
+        return int(stream.tell())
+    finally:
+        stream.seek(position)
 
 async def _limited_temp_upload(upload: UploadFile, suffix: str) -> str:
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
@@ -494,6 +506,9 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
 async def analyze_batch(files:list[UploadFile]=File(...),advanced:bool=True,request:Request=None):
  if not files: raise HTTPException(400,'Upload at least one audio file')
  if len(files)>12: raise HTTPException(400,'Maximum 12 files per batch')
+ total_bytes=sum(_uploaded_size(file) for file in files)
+ if total_bytes>MAX_AUDIO_BATCH_UPLOAD_BYTES:
+  raise HTTPException(413,'Combined audio batch exceeds the 120 MiB total upload limit')
  results=[]
  for file in files:
   results.append(await analyze(file,advanced,request))
