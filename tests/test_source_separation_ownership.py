@@ -119,3 +119,31 @@ def test_source_separation_csv_export_is_owner_scoped(owned_separation_db):
     with pytest.raises(main.HTTPException) as exc:
         main.export_separated_stem_analyses_csv(request_for("u3"))
     assert exc.value.status_code == 404
+
+
+def test_source_separation_csv_export_contains_only_owned_rows(owned_separation_db):
+    response = main.export_separated_stem_analyses_csv(request_for("u1"))
+    body = response.body.decode("utf-8-sig")
+    assert "job-one.mp3" in body
+    assert "job-two.mp3" not in body
+
+
+def test_source_separation_comparison_csv_rejects_foreign_job(owned_separation_db):
+    with pytest.raises(main.HTTPException) as exc:
+        main.export_stem_comparison_csv(
+            "job-one", "job-two", "vocals", request_for("u1")
+        )
+    assert exc.value.status_code == 404
+
+
+def test_source_separation_job_list_does_not_return_legacy_unowned_rows(owned_separation_db):
+    owned_separation_db.execute(
+        """INSERT INTO source_separation_jobs
+           (id, created_at, source_file_name, source_sha256, model_name,
+            status, output_dir, stems_json, separation_note, owner_user_id)
+           VALUES('legacy-job', 't', 'legacy.mp3', 'legacy', 'htdemucs',
+                  'completed', '/tmp/legacy', '{}', '', NULL)"""
+    )
+    owned_separation_db.commit()
+    rows = main.list_source_separation_jobs(request_for("u1"))
+    assert [row["job_id"] for row in rows] == ["job-one"]
