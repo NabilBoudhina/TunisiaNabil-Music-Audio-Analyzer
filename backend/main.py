@@ -648,17 +648,25 @@ def relative_analysis_comparison(payload:dict,request:Request=None):
  return result
 
 @app.patch('/api/analyses/{analysis_id}/annotations')
-def annotate(analysis_id:int,payload:dict):
+def annotate(analysis_id:int,payload:dict,request:Request=None):
  labels=payload.get('sections',[])
  allowed={'Intro','Verse','Pre-Chorus','Chorus','Bridge','Outro','Instrumental','Other'}
  for s in labels:
   if s.get('label') not in allowed or not isinstance(s.get('start_seconds'),(int,float)) or not isinstance(s.get('end_seconds'),(int,float)) or s['start_seconds']<0 or s['end_seconds']<=s['start_seconds']:
    raise HTTPException(400,'Invalid section annotation')
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'analyses')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   row=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
   if not row: raise HTTPException(404,'Analysis not found')
   d=json.loads(row['result_json']); d['user_section_annotations']=labels
-  c.execute('UPDATE analyses SET result_json=? WHERE id=?',(json.dumps(d,ensure_ascii=False),analysis_id))
+  if owner: c.execute('UPDATE analyses SET result_json=? WHERE id=? AND owner_user_id=?',(json.dumps(d,ensure_ascii=False),analysis_id,owner))
+  else: c.execute('UPDATE analyses SET result_json=? WHERE id=?',(json.dumps(d,ensure_ascii=False),analysis_id))
  return {'analysis_id':analysis_id,'user_section_annotations':labels}
 
 # --- Music Project Management (v0.4.1) ---------------------------------------
@@ -1703,7 +1711,8 @@ def youtube_music_sections_export(video_id:str,sample_type:str='',request:Reques
 
 # --- Statistical Analysis & Research Intelligence (v0.4.3) --------------------
 @app.post('/api/statistics/analyze')
-def statistics_analysis(payload:dict):
+def statistics_analysis(payload:dict,request:Request=None):
+ owner=_request_owner(request)
  project_id=payload.get('project_id')
  analysis_ids=payload.get('analysis_ids')
  selected_metrics=payload.get('metrics')
@@ -1712,15 +1721,30 @@ def statistics_analysis(payload:dict):
  if project_id is not None:
   if not isinstance(project_id,int) or project_id<=0: raise HTTPException(400,'project_id must be a positive integer')
   with conn() as c:
-   if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-   rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try:
+     require_owner_column(c,'projects'); require_owner_column(c,'project_analyses'); require_owner_column(c,'analyses')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    if not c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone(): raise HTTPException(404,'Project not found')
+    rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.id',(owner,project_id,owner)).fetchall()
+   else:
+    if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
+    rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
  elif analysis_ids is not None:
   if not isinstance(analysis_ids,list) or len(analysis_ids)<2 or len(analysis_ids)>500 or any(not isinstance(x,int) or x<=0 for x in analysis_ids):
    raise HTTPException(400,'analysis_ids must contain 2 to 500 positive integer IDs')
   ids=sorted(set(analysis_ids))
   if len(ids)<2: raise HTTPException(400,'At least two distinct analysis IDs are required')
   marks=','.join('?' for _ in ids)
-  with conn() as c: rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({marks}) ORDER BY id',ids).fetchall()
+  with conn() as c:
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'analyses')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE owner_user_id=? AND id IN ({marks}) ORDER BY id',[owner,*ids]).fetchall()
+   else:
+    rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({marks}) ORDER BY id',ids).fetchall()
  else:
   raise HTTPException(400,'Provide project_id or analysis_ids')
  if analysis_ids is not None and len(rows)!=len(set(analysis_ids)):
