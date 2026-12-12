@@ -883,10 +883,16 @@ def update_session(session_id:int,payload:dict,request:Request):
 
 @app.get('/api/benchmarks')
 def list_benchmarks():
+ # Benchmark metadata is shared research material; linked private analysis
+ # identifiers and filenames are deliberately excluded from this public index.
  with conn() as c:
   sets=c.execute('SELECT * FROM benchmark_sets ORDER BY id').fetchall(); result=[]
   for item in sets:
-   tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year',(item['id'],)).fetchall(); result.append({'benchmark_set':dict(item),'tracks':[dict(t) for t in tracks]})
+   tracks=c.execute('SELECT * FROM benchmark_tracks WHERE benchmark_set_id=? ORDER BY year,id',(item['id'],)).fetchall()
+   safe_tracks=[]
+   for track in tracks:
+    row=dict(track); row.pop('linked_analysis_id',None); safe_tracks.append(row)
+   result.append({'benchmark_set':dict(item),'tracks':safe_tracks})
  return result
 
 # --- V0.9.7 · measured reference-benchmark dashboard ------------------------
@@ -941,6 +947,8 @@ def _benchmark_report(set_id:int,request:Request=None):
         result=json.loads(raw) if raw else None
         item['measurements']=_benchmark_numeric_metrics(result) if result else {}
         item['analysis_available']=result is not None
+        if owner and result is None:
+            item['linked_analysis_id']=None
         prepared.append(item)
     reference_rows=[x for x in prepared if x['role']=='reference' and x['analysis_available']]
     metric_names=sorted({k for x in prepared if x['analysis_available'] for k in x['measurements']})
