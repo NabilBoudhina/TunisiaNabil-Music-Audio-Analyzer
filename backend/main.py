@@ -341,7 +341,16 @@ async def recover_interrupted_analysis_jobs():
         rows=c.execute("SELECT id FROM analysis_jobs WHERE status IN ('queued','retryable') OR (status='running' AND (worker_lease_until='' OR worker_lease_until<=?)) ORDER BY created_at",(datetime.now(timezone.utc).isoformat(),)).fetchall()
     for row in rows: _schedule_analysis_job(row["id"])
 @app.post("/api/analyze/jobs")
-async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(True)):
+async def create_analysis_job(request: Request, file: UploadFile=File(...), advanced: bool=Form(True)):
+    owner_user_id = _request_owner(request)
+    if owner_user_id:
+        from .ownership import require_owner_column, OwnershipSchemaUnavailable
+        try:
+            with conn() as c:
+                require_owner_column(c, "analysis_jobs")
+                require_owner_column(c, "analyses")
+        except OwnershipSchemaUnavailable as exc:
+            raise HTTPException(503, "Account ownership schema is not ready; analysis job was not created.") from exc
     suffix=Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED: raise HTTPException(400,"Supported formats: MP3, WAV, FLAC, OGG, M4A")
     job_id=uuid.uuid4().hex; job_dir=DATA_DIR/"analysis_jobs"/job_id
@@ -351,16 +360,31 @@ async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(Tr
         _, source_digest = await _write_upload_limited(file, source)
         now=datetime.now(timezone.utc).isoformat()
         with conn() as c:
-            c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced)))
+            if owner_user_id:
+                c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status,owner_user_id) VALUES(?,?,?,?,?,?,?,?, 'queued',?)",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced),owner_user_id))
+            else:
+                c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced)))
         _schedule_analysis_job(job_id)
         return {"job_id":job_id,"status":"queued","message":"Analysis accepted; poll the job endpoint for status."}
     except Exception:
         shutil.rmtree(job_dir,ignore_errors=True); raise
 @app.get("/api/analyze/jobs/{job_id}")
-def get_analysis_job(job_id: str):
-    with conn() as c: row=c.execute("SELECT id,created_at,updated_at,file_name,source_sha256,status,attempts,last_error,result_analysis_id FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
+def get_analysis_job(job_id: str, request: Request):
+    owner_user_id = _request_owner(request)
+    with conn() as c:
+        if owner_user_id:
+            from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+            try:
+                row = require_owned_record(c, "analysis_jobs", job_id, owner_user_id)
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503, "Account ownership schema is not ready.") from exc
+            except OwnedResourceNotFound:
+                raise HTTPException(404, "Analysis job not found")
+        else:
+            row=c.execute("SELECT * FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
     if not row: raise HTTPException(404,"Analysis job not found")
-    return dict(row)
+    fields=("id","created_at","updated_at","file_name","source_sha256","status","attempts","last_error","result_analysis_id")
+    return {key: row[key] for key in fields}
 
 @app.post('/api/analyze')
 async def analyze(file:UploadFile=File(...),advanced:bool=True,request:Request=None):
