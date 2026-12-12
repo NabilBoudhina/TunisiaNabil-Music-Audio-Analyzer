@@ -263,3 +263,45 @@ button:focus-visible,a:focus-visible,.dropzone:focus-within{
     transform:none!important;
   }
 }
+
+/* Animated sound wave emerging beside the hero headline */
+.hero-waveform{
+  display:inline-flex;
+  direction:ltr;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  height:42px;
+  margin-inline-start:13px;
+  vertical-align:middle;
+  color:var(--accent);
+  filter:drop-shadow(0 0 7px rgba(104,213,232,.28));
+}
+.hero-waveform i{
+  display:block;
+  width:3px;
+  height:var(--wave-height,14px);
+  border-radius:99px;
+  background:linear-gradient(180deg,#a1f0ed,var(--accent));
+  transform-origin:center;
+  animation:tnmaaWave .9s ease-in-out infinite alternate;
+  animation-delay:var(--wave-delay,0s);
+}
+.hero-waveform i:nth-child(1),.hero-waveform i:nth-child(13){--wave-height:7px;--wave-delay:-.65s}
+.hero-waveform i:nth-child(2),.hero-waveform i:nth-child(12){--wave-height:13px;--wave-delay:-.2s}
+.hero-waveform i:nth-child(3),.hero-waveform i:nth-child(11){--wave-height:21px;--wave-delay:-.5s}
+.hero-waveform i:nth-child(4),.hero-waveform i:nth-child(10){--wave-height:30px;--wave-delay:-.1s}
+.hero-waveform i:nth-child(5),.hero-waveform i:nth-child(9){--wave-height:18px;--wave-delay:-.7s}
+.hero-waveform i:nth-child(6),.hero-waveform i:nth-child(8){--wave-height:36px;--wave-delay:-.35s}
+.hero-waveform i:nth-child(7){--wave-height:25px;--wave-delay:-.55s}
+@keyframes tnmaaWave{
+  from{transform:scaleY(.35);opacity:.62}
+  to{transform:scaleY(1);opacity:1}
+}
+@media(max-width:600px){
+  .hero-waveform{height:30px;gap:2px;margin-inline-start:8px}
+  .hero-waveform i{width:2px;max-height:26px}
+}
+@media(prefers-reduced-motion:reduce){
+  .hero-waveform i{animation:none;transform:none}
+}
