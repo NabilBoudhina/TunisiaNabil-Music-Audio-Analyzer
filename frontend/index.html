@@ -145,4 +145,37 @@
 <section class="panel"><div class="head"><div><h2 data-i18n="library">Analysis library</h2><p data-i18n="librarySub">Previously analyzed audio files</p></div><a href="/api/export.xlsx" class="export">Export Excel ↗</a></div><div id="history" class="history">Loading…</div></section>
 <section id="results" class="panel hidden"><div class="head"><div><h2 data-i18n="results">Analysis results</h2><p id="resultFile"></p><a id="analysisPdfLink" class="export" href="#">Download analysis PDF ↗</a></div><span class="tag">MEASUREMENTS + INDICATORS</span></div><h3>Core audio measurements</h3><div id="metricGrid" class="metrics"></div><div class="result-visual-grid"><article class="visual-card"><div class="visual-card-head"><div><h3>Frequency spectrum profile</h3><p>Relative energy by measured frequency band</p></div><span class="tag">BAND ENERGY</span></div><div id="frequencyChart" class="result-chart" role="img" aria-label="Relative energy by frequency band"></div></article><article class="visual-card"><div class="visual-card-head"><div><h3>Dynamics & loudness</h3><p>Measured values shown on a shared relative scale</p></div><span class="tag">DYNAMICS</span></div><div id="dynamicsChart" class="result-chart" role="img" aria-label="Dynamics and loudness measurements"></div></article></div><h3>Frequency-band energy · raw values</h3><div id="frequencyBands" class="metrics"></div><h3>Musical / tonal analysis</h3><div id="musicalGrid" class="metrics"></div><section class="maqam-panel"><div class="maqam-head"><div><h3 id="maqamTitle">Maqam / modal profile (exploratory)</h3><p id="maqamSubtitle">Quarter-tone pitch-class profile and template-ranked candidates; not definitive maqam recognition.</p></div><span class="tag">24-TONE PROFILE</span></div><div id="maqamCandidates" class="maqam-candidates"><p class="note">Run an advanced analysis to view exploratory modal candidates.</p></div><div id="maqamProfile" class="maqam-profile"></div><p id="maqamLimitations" class="note"></p></section><h3>Rhythm analysis</h3><div id="rhythmGrid" class="metrics"></div><h3>Arrangement indicators</h3><div id="arrangementGrid" class="metrics"></div><h3>Candidate structural boundaries</h3><p class="note">Detected novelty boundaries are not automatic verse/chorus labels. Confirm the musical form by listening.</p><div id="boundaries" class="history"></div><h3>Research notes and limitations</h3><div id="notes" class="note"></div><p><a href="/api/export.xlsx">Download complete Excel research export</a></p></section>
 <section class="modules"><h2 data-i18n="modules">Analysis modules</h2><div class="module-grid"><article><b>01</b><h3>Dynamics & Loudness</h3><p>Peak · RMS · Crest · LUFS · LRA estimate</p></article><article><b>02</b><h3>Frequency & Spectrum</h3><p>Band energy · Centroid · Contrast · MFCC</p></article><article><b>03</b><h3>Stereo Image</h3><p>Correlation · Mid/Side · width indicators</p></article><article><b>04</b><h3>Harmony & Tonality</h3><p>Chroma · Tonnetz · estimated key</p></article><article><b>05</b><h3>Rhythm</h3><p>BPM · half/double tempo · onsets · tempogram</p></article><article><b>06</b><h3>Structure & Arrangement</h3><p>Novelty boundaries · HPSS · density proxies</p></article></div></section>
-<footer>© TunisiaNabil · Web research edition · Measurements are not quality ratings</footer></main><script src="/app.js?v=161-language-runtime-3"></script></body></html>
+<footer>© TunisiaNabil · Web research edition · Measurements are not quality ratings</footer></main><script src="/app.js?v=161-language-runtime-3"></script><script>
+(()=> {
+ const translations={
+  ar:{title:'افهم صوتك',subtitle:'حلّل الموسيقى وقارنها ووثّق نتائجك بقياسات صوتية قابلة للتكرار.',eyebrow:'فضاء البحث الموسيقي · إصدار الويب',brand:'محلّل الصوت الموسيقي · الإصدار 1.6.1 التجريبي',language:'لغة الواجهة',planTitle:'خطط الاشتراك',planSubtitle:'أسعار مقترحة معروضة بوضوح؛ الاشتراك والدفع غير مفعّلين حالياً.',trial:'تجريبي',free:'مجاني',student:'الطالب',professional:'المحترف',currency:'العملة',period:'دورية الاشتراك',monthly:'شهري',annual:'سنوي · دفع مقدّم'},
+  fr:{title:'Comprenez votre son.',subtitle:'Analysez, comparez et documentez la musique avec des mesures reproductibles.',eyebrow:'ESPACE DE RECHERCHE · ÉDITION WEB',brand:'Analyseur audio musical · v1.6.1 Preview',language:'Langue',planTitle:'Abonnements',planSubtitle:'Tarifs proposés à titre indicatif ; abonnement et paiement ne sont pas encore activés.',trial:'Essai',free:'Gratuit',student:'Étudiant',professional:'Professionnel',currency:'Devise',period:'Périodicité',monthly:'Mensuel',annual:'Annuel · paiement anticipé'},
+  en:{title:'Understand your sound.',subtitle:'Analyze, compare and document music with reproducible audio measurements.',eyebrow:'RESEARCH WORKSPACE · WEB EDITION',brand:'Music Audio Analyzer · v1.6.1 Preview',language:'Language',planTitle:'Subscription plans',planSubtitle:'Proposed prices for planning; subscriptions and payments are not yet enabled.',trial:'Trial',free:'Free',student:'Student',professional:'Professional',currency:'Currency',period:'Billing period',monthly:'Monthly',annual:'Annual · prepaid'}
+ };
+ const apply=()=>{
+  const select=document.getElementById('language'); if(!select)return;
+  let code=['ar','fr','en'].includes(select.value)?select.value:'ar';
+  try{localStorage.setItem('tnmaa-language',code)}catch(_){}
+  const t=translations[code];
+  document.documentElement.lang=code;document.documentElement.dir=code==='ar'?'rtl':'ltr';
+  const put=(selector,value)=>{const el=document.querySelector(selector);if(el)el.textContent=value};
+  put('[data-i18n="title"]',t.title);put('[data-i18n="subtitle"]',t.subtitle);
+  put('[data-i18n="heroEyebrow"]',t.eyebrow);put('[data-i18n="brandSubtitle"]',t.brand);
+  put('[data-plan-i18n="title"]',t.planTitle);put('[data-plan-i18n="subtitle"]',t.planSubtitle);
+  put('[data-plan-i18n="trialTitle"]',t.trial);put('[data-plan-i18n="freePrice"]',t.free);
+  put('[data-plan-i18n="studentTitle"]',t.student);put('[data-plan-i18n="professionalTitle"]',t.professional);
+  put('[data-plan-i18n="currency"]',t.currency);put('[data-plan-i18n="period"]',t.period);
+  const period=document.getElementById('pricingPeriod');
+  if(period&&period.options.length>1){period.options[0].textContent=t.monthly;period.options[1].textContent=t.annual}
+  select.setAttribute('aria-label',t.language);
+  document.title=code==='ar'?'تونسيانابل · محلّل الصوت الموسيقي v1.6.1':'Tunisianabil Music Audio Analyzer v1.6.1 Preview';
+ };
+ const start=()=>{
+  const select=document.getElementById('language');if(!select)return;
+  try{const saved=localStorage.getItem('tnmaa-language');if(['ar','fr','en'].includes(saved))select.value=saved}catch(_){}
+  select.addEventListener('change',apply);
+  apply();
+ };
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+})();
+</script></body></html>
