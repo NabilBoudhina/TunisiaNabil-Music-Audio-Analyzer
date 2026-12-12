@@ -19,6 +19,13 @@ OWNED_TABLES = (
     "projects",
     "youtube_videos",
     "youtube_ad_campaign_daily",
+    "youtube_metric_snapshots",
+    "youtube_traffic_source_daily",
+    "youtube_retention_points",
+    "youtube_music_sections",
+    "timbre_dataset_annotations",
+    "external_test_annotations",
+    "external_test_runs",
 )
 
 
