@@ -8,9 +8,15 @@ def make_db():
     db.execute("CREATE TABLE analyses (id INTEGER PRIMARY KEY, file_name TEXT, result_json TEXT)")
     db.execute("CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT)")
     db.execute("CREATE TABLE analysis_jobs (id TEXT PRIMARY KEY, status TEXT)")
+    db.execute("CREATE TABLE youtube_metric_snapshots (id INTEGER PRIMARY KEY, video_id TEXT)")
+    db.execute("CREATE TABLE timbre_dataset_annotations (id INTEGER PRIMARY KEY, feature_json TEXT)")
+    db.execute("CREATE TABLE external_test_runs (id INTEGER PRIMARY KEY, result_json TEXT)")
     db.execute("INSERT INTO analyses VALUES(1,'song.mp3','{\\\"lufs\\\":-8.2}')")
     db.execute("INSERT INTO projects VALUES(1,'Research')")
     db.execute("INSERT INTO analysis_jobs VALUES('j1','completed')")
+    db.execute("INSERT INTO youtube_metric_snapshots VALUES(1,'video123')")
+    db.execute("INSERT INTO timbre_dataset_annotations VALUES(1,'{}')")
+    db.execute("INSERT INTO external_test_runs VALUES(1,'{}')")
     db.commit()
     return db
 
@@ -19,9 +25,14 @@ def test_upgrade_adds_identity_tables_and_keeps_legacy_unassigned():
     db = make_db()
     result = upgrade(db)
     assert result["version"] == VERSION
-    assert set(result["added_columns"]) == {"analyses", "projects", "analysis_jobs"}
+    assert set(result["added_columns"]) == {
+        "analyses", "projects", "analysis_jobs",
+        "youtube_metric_snapshots", "timbre_dataset_annotations", "external_test_runs",
+    }
     assert db.execute("SELECT owner_user_id FROM analyses WHERE id=1").fetchone()[0] is None
     assert db.execute("SELECT owner_user_id FROM projects WHERE id=1").fetchone()[0] is None
+    assert db.execute("SELECT owner_user_id FROM youtube_metric_snapshots WHERE id=1").fetchone() is None
+    assert db.execute("SELECT owner_user_id FROM timbre_dataset_annotations WHERE id=1").fetchone() is None
     assert db.execute("SELECT result_json FROM analyses WHERE id=1").fetchone()[0] == '{\\\"lufs\\\":-8.2}'
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"users", "user_sessions", "audit_events", "schema_migrations"} <= tables
