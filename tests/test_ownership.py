@@ -14,6 +14,9 @@ from backend.ownership import (
 @pytest.fixture
 def db():
     connection = sqlite3.connect(":memory:")
+    connection.execute(
+        "CREATE TABLE analyses (id INTEGER PRIMARY KEY, created_at TEXT, file_name TEXT, result_json TEXT)"
+    )
     upgrade(connection)
     connection.execute(
         """INSERT INTO users
