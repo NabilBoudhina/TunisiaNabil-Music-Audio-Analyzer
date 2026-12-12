@@ -36,6 +36,19 @@ def true_peak_dbtp(channels, oversample=16):
         peak = max(peak, float(np.max(np.abs(up))))
     return db20(peak)
 
+def _k_weighting_filters(sr):
+    """Build BS.1770 K-weighting stages through pyloudnorm's public IIRfilter API.
+
+    The parameters match pyloudnorm 0.2.0's default K-weighting configuration:
+    +4 dB high shelf at 1.5 kHz (Q=1/sqrt(2)), followed by a 38 Hz
+    high-pass (Q=0.5). Using the public class avoids Meter._filters.
+    """
+    return (
+        pyln.IIRfilter(4.0, 1.0 / np.sqrt(2.0), 1500.0, sr, "high_shelf"),
+        pyln.IIRfilter(0.0, 0.5, 38.0, sr, "high_pass"),
+    )
+
+
 def short_term_loudness_ebu(channels, sr):
     """Return ungated 3 s BS.1770 K-weighted loudness values at 10 Hz.
 
