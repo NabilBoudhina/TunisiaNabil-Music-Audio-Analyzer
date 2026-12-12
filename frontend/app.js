@@ -902,3 +902,29 @@ if($('resolveAudioYoutubeBtn')){
   finally{button.disabled=false;}
  });
 }
+
+
+/* TNMAA subscription catalogue preview — display only; no checkout or entitlement activation. */
+(()=>{
+ const currency=$('pricingCurrency'),period=$('pricingPeriod');
+ if(!currency||!period)return;
+ const copy={
+  ar:{title:'خطط الاشتراك',subtitle:'أسعار مقترحة معروضة بوضوح؛ الاشتراك والدفع غير مفعّلين حالياً.',status:'قيد الإعداد · لا يوجد دفع',currency:'العملة',period:'دورية الاشتراك',free:'مجانية',trialDuration:'7 أيام تجريبية',trial1:'3 تحاليل صوتية خلال الفترة التجريبية',trial2:'مؤشرات LUFS وRMS وTrue Peak وLRA',trial3:'مقارنة مرجعية واحدة وتقرير تجريبي',academic:'أكاديمية',student1:'30 تحليلاً في دورة الفوترة',student2:'مقارنة الأغاني وإعداد التقارير البحثية',student3:'تصدير PDF وCSV',student4:'التحقق من صفة الطالب مطلوب',pro:'للمحترفين',pro1:'120 تحليلاً في دورة الفوترة',pro2:'مقارنة دفعات من الأغاني بمرجع واحد',pro3:'تقارير تقنية متقدمة وسجل المشاريع',pro4:'تصدير النتائج والبيانات',unavailable:'قريباً',disclaimer:'تنبيه: الأسعار والحصص أعلاه نموذج معتمد للتخطيط فقط. الحصص لم تُفعّل تقنياً بعد، ولا توجد حالياً حسابات مدفوعة أو معالجة مدفوعات. لن يتم تحصيل أي مبلغ من هذه الصفحة.',monthly:'/ شهرياً',annual:'/ سنوياً · دفع مقدّم'},
+  fr:{title:'Formules d’abonnement',subtitle:'Tarifs proposés à titre indicatif ; abonnements et paiements ne sont pas activés.',status:'En préparation · Aucun paiement',currency:'Devise',period:'Périodicité',free:'Gratuit',trialDuration:'Essai de 7 jours',trial1:'3 analyses audio pendant l’essai',trial2:'Mesures LUFS, RMS, True Peak et LRA',trial3:'Une comparaison de référence et un rapport exemple',academic:'Académique',student1:'30 analyses par période de facturation',student2:'Comparaison de morceaux et rapports de recherche',student3:'Export PDF et CSV',student4:'Vérification du statut étudiant requise',pro:'Professionnels',pro1:'120 analyses par période de facturation',pro2:'Comparaison par lots avec une référence',pro3:'Rapports techniques avancés et historique des projets',pro4:'Export des résultats et données',unavailable:'Bientôt disponible',disclaimer:'Note : ces prix et quotas sont un modèle de planification approuvé. Les quotas ne sont pas encore appliqués ; aucun compte payant ni paiement réel n’est actif. Aucun montant ne sera prélevé ici.',monthly:'/ mois',annual:'/ an · paiement anticipé'},
+  en:{title:'Subscription plans',subtitle:'Proposed display prices; subscriptions and payments are not currently enabled.',status:'In preparation · No payments',currency:'Currency',period:'Billing interval',free:'Free',trialDuration:'7-day trial',trial1:'3 audio analyses during the trial',trial2:'LUFS, RMS, True Peak and LRA metrics',trial3:'One reference comparison and sample report',academic:'Academic',student1:'30 analyses per billing period',student2:'Track comparison and research reports',student3:'PDF and CSV export',student4:'Student status verification required',pro:'For professionals',pro1:'120 analyses per billing period',pro2:'Batch comparison against one reference',pro3:'Advanced technical reports and project history',pro4:'Export results and data',unavailable:'Coming soon',disclaimer:'Note: these prices and quotas are an approved planning model only. Quotas are not yet enforced; no paid accounts or payment processing are active. This page will not charge you.',monthly:'/ month',annual:'/ year · paid upfront'}
+ };
+ const price={trial:{USD:{monthly:0,annual:0},EUR:{monthly:0,annual:0}},student:{USD:{monthly:4.99,annual:49.99},EUR:{monthly:4.49,annual:44.99}},professional:{USD:{monthly:15.99,annual:159.99},EUR:{monthly:14.99,annual:149.99}}};
+ const fmt=(n,c)=>n===0?(c==='USD'?'Free':'Gratuit'):(c==='USD'?'$':'€')+n.toFixed(2);
+ function render(){
+  const t=copy[lang?.value||'ar']||copy.ar, c=currency.value, p=period.value;
+  document.querySelectorAll('[data-plan-i18n]').forEach(el=>{const k=el.dataset.planI18n;if(t[k])el.textContent=t[k]});
+  $('trialPrice').textContent=fmt(0,c);
+  $('studentPrice').textContent=fmt(price.student[c][p],c);
+  $('professionalPrice').textContent=fmt(price.professional[c][p],c);
+  $('studentPeriod').textContent=t[p];
+  $('professionalPeriod').textContent=t[p];
+  const root=$('plans');if(root)root.dir=lang?.value==='en'||lang?.value==='fr'?'ltr':'rtl';
+ }
+ currency.addEventListener('change',render);period.addEventListener('change',render);
+ lang?.addEventListener('change',render);render();
+})();
