@@ -1,4 +1,4 @@
-name: TNMAA V1.6.0 source package
+name: TNMAA V1.6.1 source package
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="$(cat VERSION.txt)"
-          test "$VERSION" = "1.6.0"
+          test "$VERSION" = "1.6.1"
           ZIP="TNMAA_V${VERSION}_source_${GITHUB_SHA::12}.zip"
           git archive --format=zip --output="$ZIP" HEAD
           sha256sum "$ZIP" > "$ZIP.sha256"
@@ -31,7 +31,7 @@ jobs:
       - name: Upload source package
         uses: actions/upload-artifact@v4
         with:
-          name: TNMAA-V1.6.0-source
+          name: TNMAA-V1.6.1-source
           path: |
             ${{ env.PACKAGE }}
             ${{ env.PACKAGE }}.sha256
