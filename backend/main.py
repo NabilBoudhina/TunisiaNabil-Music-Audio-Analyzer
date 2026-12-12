@@ -703,7 +703,7 @@ def remove_project_analysis(project_id:int,analysis_id:int,request:Request):
  return {'removed':True,'project_id':project_id,'analysis_id':analysis_id,'note':'The source analysis remains in the analysis library.'}
 
 @app.get('/api/sessions')
-def list_sessions(project_id:int|None=None,request:Request=None):
+def list_sessions(request:Request,project_id:int|None=None):
  owner=_request_owner(request) if request else None
  with conn() as c:
   if owner and project_id is None:
