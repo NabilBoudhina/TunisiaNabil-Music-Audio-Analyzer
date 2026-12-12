@@ -445,8 +445,8 @@ async def compare_melodies(reference_file:UploadFile=File(...),comparison_file:U
  # Two files are accepted, but the request is bounded before either file is
  # decoded or copied to temporary storage.
  total_bytes=_uploaded_size(reference_file)+_uploaded_size(comparison_file)
- if total_bytes>MAX_AUDIO_BATCH_UPLOAD_BYTES:
-  raise HTTPException(413,'Combined melody comparison exceeds the 120 MiB total upload limit')
+ if total_bytes>2*MAX_AUDIO_UPLOAD_BYTES:
+  raise HTTPException(413,'Combined melody comparison exceeds the 40 MiB total upload limit')
  temps=[]
  try:
   extracted=[]
