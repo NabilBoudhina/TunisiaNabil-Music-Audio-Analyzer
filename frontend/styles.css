@@ -110,3 +110,13 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 
 /* TNMAA plan catalogue — non-transactional preview */
 .pricing-panel{overflow:hidden}.pricing-controls{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 18px}.pricing-controls label{display:grid;gap:6px;min-width:150px;color:var(--muted);font-size:12px}.pricing-controls select{padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#0b1929;color:var(--text);font:inherit}.pricing-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.plan-card{display:flex;flex-direction:column;min-width:0;padding:18px;border:1px solid var(--line);border-radius:15px;background:rgba(255,255,255,.025)}.plan-card.student-plan{border-color:rgba(77,163,255,.55)}.plan-card.pro-plan{background:linear-gradient(160deg,rgba(77,163,255,.10),rgba(255,255,255,.02))}.plan-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.plan-top h3{margin:0;font-size:18px}.plan-pill{padding:4px 9px;border:1px solid var(--line);border-radius:99px;color:var(--muted);font-size:11px}.plan-price{margin:17px 0 2px;font-size:30px;font-weight:800;letter-spacing:-.5px}.plan-period{margin:0 0 12px;color:var(--muted);font-size:12px}.plan-card ul{padding-inline-start:20px;margin:10px 0 18px;line-height:1.9;color:var(--muted);font-size:13px}.plan-action{margin-top:auto;width:100%;opacity:.65;cursor:not-allowed}.plan-disclaimer{margin:18px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:12px;line-height:1.8}@media(max-width:760px){.pricing-grid{grid-template-columns:1fr}.plan-card{padding:16px}.pricing-controls{display:grid;grid-template-columns:1fr 1fr}}@media(max-width:420px){.pricing-controls{grid-template-columns:1fr}}
+
+/* Relative comparison: neutral tables, no ranking or quality-score visual cues. */
+.relative-comparison-panel .dashboard-note{margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:13px;line-height:1.8}
+.relative-metric{margin:18px 0;padding:14px;border:1px solid var(--line);border-radius:12px;overflow-x:auto}
+.relative-metric h3{margin:0 0 12px;font-size:15px}
+.relative-comparison-table{width:100%;border-collapse:collapse;min-width:420px;font-size:13px}
+.relative-comparison-table th,.relative-comparison-table td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:start}
+.relative-comparison-table th{color:var(--muted);font-weight:600;background:var(--surface-2,transparent)}
+.relative-comparison-table td:nth-child(2),.relative-comparison-table td:nth-child(3){font-variant-numeric:tabular-nums}
+.relative-comparison-panel .note{margin-top:14px;line-height:1.8;color:var(--muted)}

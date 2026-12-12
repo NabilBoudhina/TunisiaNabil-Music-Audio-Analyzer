@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil, tempfile, os, sqlite3, json, io, csv, math, statistics, re
 from datetime import datetime, timezone
 from .analyzer import analyze_audio
+from .comparative_analysis import build_relative_comparison
 from .advanced import analyze_advanced, comparison
 from .vocal_melody import analyze_vocal_stem
 from .reports import build_analysis_pdf, build_project_pdf, _flatten_metrics
@@ -446,7 +447,60 @@ def compare(payload:dict):
   r=c.execute('SELECT result_json FROM analyses WHERE id=?',(ref_id,)).fetchone(); e=c.execute('SELECT result_json FROM analyses WHERE id=?',(exp_id,)).fetchone()
  if not r or not e: raise HTTPException(404,'One or both analysis IDs were not found')
  a=json.loads(r['result_json']); b=json.loads(e['result_json'])
+
  return {'reference':{'id':ref_id,'file_name':a['file_name']},'experimental':{'id':exp_id,'file_name':b['file_name']},**comparison(a,b)}
+
+@app.post('/api/compare/relative')
+def relative_analysis_comparison(payload:dict):
+ ids=payload.get('analysis_ids')
+ reference_id=payload.get('reference_id')
+ if not isinstance(ids,list) or not ids:
+  raise HTTPException(400,'analysis_ids must be a non-empty list')
+ if len(ids)>28:
+  raise HTTPException(400,'A maximum of 28 analyses can be compared at once')
+ if any(not isinstance(x,int) or isinstance(x,bool) for x in ids):
+  raise HTTPException(400,'analysis_ids must contain integer IDs')
+ if len(ids)!=len(set(ids)):
+  raise HTTPException(400,'analysis_ids must not contain duplicates')
+ if reference_id is not None and (not isinstance(reference_id,int) or isinstance(reference_id,bool) or reference_id not in ids):
+  raise HTTPException(400,'reference_id must be one of the selected analysis_ids')
+ placeholders=','.join('?' for _ in ids)
+ with conn() as c:
+  rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders})',(tuple(ids))).fetchall()
+ by_id={int(row['id']):row for row in rows}
+ missing=[analysis_id for analysis_id in ids if analysis_id not in by_id]
+ if missing:
+  raise HTTPException(404,detail={'message':'Some analyses were not found','missing_analysis_ids':missing})
+ tracks=[]
+ for analysis_id in ids:
+  row=by_id[analysis_id]
+  result=json.loads(row['result_json'])
+  tracks.append({'id':str(analysis_id),'title':row['file_name'],'metrics':_benchmark_numeric_metrics(result)})
+ metric_units={
+  'integrated_lufs_ebu_r128':'LUFS',
+  'lra_ebu_tech3342_lu':'LU',
+  'lra_approx_lu':'LU (approximation)',
+  'sample_peak_dbfs':'dBFS',
+  'true_peak_dbtp_16x':'dBTP (16x estimate)',
+  'true_peak_dbfs_4x':'dBFS (historical 4x estimate)',
+  'rms_dbfs':'dBFS',
+  'crest_factor_db':'dB',
+  'spectral_centroid_hz_mean':'Hz',
+  'spectral_bandwidth_hz_mean':'Hz',
+  'spectral_rolloff_85_hz_mean':'Hz',
+  'spectral_flatness_mean':'ratio',
+  'estimated_tempo_bpm':'BPM (estimated)',
+  'stereo_correlation':'correlation',
+  'side_to_mid_db':'dB',
+ }
+ result=build_relative_comparison(tracks,metric_units,reference_id=str(reference_id) if reference_id is not None else None)
+ result['tracks']=[{'id':int(t['id']),'title':t['title']} for t in result['tracks']]
+ result['reference_track_id']=reference_id
+ for metric in result['metrics']:
+  metric['reference_track_id']=reference_id
+  for value in metric['values']:
+   value['track_id']=int(value['track_id'])
+ return result
 
 @app.patch('/api/analyses/{analysis_id}/annotations')
 def annotate(analysis_id:int,payload:dict):
