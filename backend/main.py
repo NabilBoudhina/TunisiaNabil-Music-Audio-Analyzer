@@ -194,9 +194,12 @@ def init_db():
    c.execute('INSERT OR IGNORE INTO benchmark_tracks(benchmark_set_id,year,title,artist,role,declared_domain) VALUES(?,?,?,?,?,?)',(set_row['id'],year,title,artist,role,domain))
 init_db()
 
-def store_result(result):
+def store_result(result, owner_user_id=None):
  with conn() as c:
-  cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False)))
+  if owner_user_id:
+   cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json,owner_user_id) VALUES(?,?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False),owner_user_id))
+  else:
+   cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False)))
   result['analysis_id']=cur.lastrowid
  return result
 
@@ -316,7 +319,7 @@ def get_analysis_job(job_id: str):
     return dict(row)
 
 @app.post('/api/analyze')
-async def analyze(file:UploadFile=File(...),advanced:bool=True):
+async def analyze(file:UploadFile=File(...),advanced:bool=True,request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
@@ -329,7 +332,7 @@ async def analyze(file:UploadFile=File(...),advanced:bool=True):
     try: result['musicology']=analyze_maqam_profile(temp)
     except Exception as maqam_exc: result['musicology_error']=str(maqam_exc)
    except Exception as exc: result['advanced_error']=str(exc)
-  return store_result(result)
+  return store_result(result,_request_owner(request))
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Audio analysis failed: {exc}')
  finally:
