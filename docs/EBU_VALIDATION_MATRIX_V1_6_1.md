@@ -18,8 +18,12 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 | Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
 | Tech 3341 | Integrated loudness cases 7–8 | New fixture runner uses the Integrated Loudness meter, checks stereo/48 kHz, records SHA-256 and metadata, reports integrated LUFS and offset from −23 LUFS against ±0.1 LUFS tolerance. Synthetic unit tests cover pass/fail and invalid inputs; official audio is not supplied | Harness + regression tests added; authentic measurements NOT RUN |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
-| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. EBU states that the minimum-requirements test signals are available as downloadable 48 kHz files; TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT VALIDATED |
+| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, rejects duplicate content across the four case slots, and rejects unsupported case identifiers. Per Tech 3341 v4, each case combines a 0.50 FFS stereo sine at fs/6 with a single phase-continuous period of a 1.00 FFS sine at fs/4, synthesized at 4×fs, low-pass anti-alias filtered, then downsampled with offsets 0, 1, 2, and 3 samples at 4×fs. Expected maximum true peak is 0.0 dBTP with +0.2/−0.4 dB tolerance. TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT VALIDATED |
 | Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive contains 70 audio files (87.4 MB); not imported or inspected by TNMAA | Blocked: obtain official archive |
+
+
+
+**Safety note:** EBU Tech 3341 warns that test signals 15–23 are very loud and should not be listened to at normal playback levels. Validation should be performed by file analysis, not auditioning at normal monitor volume.
 
 ## 3. What the current CI result proves
 
