@@ -703,41 +703,74 @@ def remove_project_analysis(project_id:int,analysis_id:int,request:Request):
  return {'removed':True,'project_id':project_id,'analysis_id':analysis_id,'note':'The source analysis remains in the analysis library.'}
 
 @app.get('/api/sessions')
-def list_sessions(project_id:int|None=None):
+def list_sessions(project_id:int|None=None,request:Request=None):
+ owner=_request_owner(request) if request else None
  with conn() as c:
-  if project_id is None: rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.created_at DESC').fetchall()
-  else: rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=? ORDER BY s.created_at DESC',(project_id,)).fetchall()
+  if owner and project_id is None:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.owner_user_id=? ORDER BY s.created_at DESC',(owner,owner)).fetchall()
+  elif owner:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.project_id=? AND s.owner_user_id=? ORDER BY s.created_at DESC',(owner,project_id,owner)).fetchall()
+  elif project_id is None:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.created_at DESC').fetchall()
+  else:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=? ORDER BY s.created_at DESC',(project_id,)).fetchall()
  return [{**dict(r),'analysis_ids':json.loads(r['analysis_ids_json'])} for r in rows]
 
 @app.post('/api/sessions')
-def create_session(payload:dict):
+def create_session(payload:dict,request:Request):
  project_id=payload.get('project_id'); title=str(payload.get('title','')).strip(); purpose=str(payload.get('purpose','')).strip(); notes=str(payload.get('notes','')).strip(); ids=payload.get('analysis_ids',[])
  if not isinstance(project_id,int) or project_id<=0: raise HTTPException(400,'project_id is required')
  if not title or len(title)>160: raise HTTPException(400,'Session title is required and must be 160 characters or fewer')
  if not isinstance(ids,list) or len(ids)>500 or any(not isinstance(x,int) or x<=0 for x in ids): raise HTTPException(400,'analysis_ids must be a list of positive integer IDs')
  if len(purpose)>500 or len(notes)>10000: raise HTTPException(400,'Purpose or notes exceed allowed length')
- ids=sorted(set(ids)); now=_utc_now()
+ ids=sorted(set(ids)); now=_utc_now(); owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
+  if owner:
+   project=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+  else:
+   project=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+  if not project: raise HTTPException(404,'Project not found')
   if ids:
-   marks=','.join('?' for _ in ids); found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+   marks=','.join('?' for _ in ids)
+   if owner:
+    found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()}
+   else:
+    found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
    if found!=set(ids): raise HTTPException(404,detail={'message':'One or more analyses were not found','missing_ids':sorted(set(ids)-found)})
-   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
-  cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now)); c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id)); row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(cur.lastrowid,)).fetchone()
+   if owner:
+    c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at,owner_user_id) VALUES(?,?,?,?)',[(project_id,x,now,owner) for x in ids])
+   else:
+    c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
+  if owner:
+   cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now,owner))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(now,project_id,owner))
+   row=c.execute('SELECT * FROM analysis_sessions WHERE id=? AND owner_user_id=?',(cur.lastrowid,owner)).fetchone()
+  else:
+   cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
+   row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(cur.lastrowid,)).fetchone()
  return {**dict(row),'analysis_ids':ids}
 
 @app.get('/api/sessions/{session_id}')
-def get_session(session_id:int):
+def get_session(session_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?',(session_id,)).fetchone()
+  if owner:
+   row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.id=? AND s.owner_user_id=?',(owner,session_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?',(session_id,)).fetchone()
   if not row: raise HTTPException(404,'Analysis session not found')
   ids=json.loads(row['analysis_ids_json']); details=[]
   if ids:
-   marks=','.join('?' for _ in ids); details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks})',ids).fetchall()]
+   marks=','.join('?' for _ in ids)
+   if owner:
+    details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()]
+   else:
+    details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks})',ids).fetchall()]
  return {**dict(row),'analysis_ids':ids,'analyses':details}
 
 @app.patch('/api/sessions/{session_id}')
-def update_session(session_id:int,payload:dict):
+def update_session(session_id:int,payload:dict,request:Request):
  fields={k:payload[k] for k in ('title','purpose','notes') if k in payload}
  if not fields: raise HTTPException(400,'No editable fields supplied')
  if 'title' in fields:
@@ -748,9 +781,18 @@ def update_session(session_id:int,payload:dict):
    fields[key]=str(fields[key]).strip()
    if len(fields[key])>limit: raise HTTPException(400,f'{key} is too long')
  fields['updated_at']=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM analysis_sessions WHERE id=?',(session_id,)).fetchone(): raise HTTPException(404,'Analysis session not found')
-  c.execute('UPDATE analysis_sessions SET '+', '.join(f'{k}=?' for k in fields)+' WHERE id=?',(*fields.values(),session_id)); row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
+  if owner:
+   exists=c.execute('SELECT 1 FROM analysis_sessions WHERE id=? AND owner_user_id=?',(session_id,owner)).fetchone()
+   where=' WHERE id=? AND owner_user_id=?'; params=(*fields.values(),session_id,owner)
+  else:
+   exists=c.execute('SELECT 1 FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
+   where=' WHERE id=?'; params=(*fields.values(),session_id)
+  if not exists: raise HTTPException(404,'Analysis session not found')
+  c.execute('UPDATE analysis_sessions SET '+', '.join(f'{k}=?' for k in fields)+where,params)
+  if owner: row=c.execute('SELECT * FROM analysis_sessions WHERE id=? AND owner_user_id=?',(session_id,owner)).fetchone()
+  else: row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
  return {**dict(row),'analysis_ids':json.loads(row['analysis_ids_json'])}
 
 @app.get('/api/benchmarks')
