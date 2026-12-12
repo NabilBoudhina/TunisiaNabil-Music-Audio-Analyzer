@@ -51,6 +51,8 @@ def test_owner_schema_guard_fails_closed_for_legacy_table():
     )
     with pytest.raises(OwnershipSchemaUnavailable, match="migration is required"):
         require_owner_column(connection, "analyses")
+    with pytest.raises(OwnershipSchemaUnavailable, match="migration is required"):
+        fetch_owned_record(connection, "analyses", 1, "u1")
     connection.close()
 
 
