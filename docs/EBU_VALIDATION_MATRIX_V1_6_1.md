@@ -23,7 +23,7 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 
 ## 3. What the current CI result proves
 
-For development-branch commit `b100db4c79de96b235d5fafe6f793fdadc22b9d2`, GitHub Actions TNMAA tests run **#393** completed successfully: **264 passed, 0 failed, 6 warnings** in 30.57 seconds. The TNMAA v1.6.1 source-package workflow **#157** also completed with **success** on the same commit. These results verify automated tests and package creation for this commit; they do not validate measurements against official EBU programme audio or certify standards compliance. The subsequent documentation-only commit `b35205fac45425e9f164d968f1e4ac77b2bd34fe` records these results; no separate test run was returned for that documentation-only commit.
+For development-branch commit `12d0886256786684bf0d6f93718daebdc6fc6940`, GitHub Actions TNMAA tests run **#397** completed successfully: **265 passed, 0 failed, 6 warnings** in 31.24 seconds. The TNMAA v1.6.1 source-package workflow **#161** also completed with **success** on the same commit. These results verify automated tests and package creation for this commit; they do not validate measurements against official EBU programme audio or certify standards compliance.
 
 ## 4. Known implementation qualifications
 
