@@ -41,3 +41,11 @@ def test_programme_runner_rejects_mono_fixture(tmp_path):
     result = validator.validate_case(6, str(fixture))
     assert result["status"] == "ERROR"
     assert "stereo" in result["reason"]
+
+
+def test_programme_runner_rejects_wrong_sample_rate(tmp_path):
+    fixture = tmp_path / "wrong-rate.wav"
+    sf.write(fixture, np.zeros((4800, 2)), 44100)
+    result = validator.validate_case(5, str(fixture))
+    assert result["status"] == "ERROR"
+    assert "48000 Hz" in result["reason"]
