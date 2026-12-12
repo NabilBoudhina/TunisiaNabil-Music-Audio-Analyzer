@@ -81,3 +81,47 @@ Each route must have positive owner access, cross-owner denial, anonymous denial
 ## 7. Current release decision
 
 **BLOCKED for public multi-user and OAuth release.** The current single-workspace application may continue as a controlled prototype, but its shared endpoints must not be represented as account-isolated. This document does not implement any controls, change CORS, change schema, or authorize Production deployment.
+
+
+---
+
+## 8. Follow-up route audit — 2026-12-12 (V1.6.1 Preview branch)
+
+**Scope and method:** Re-read the current `backend/main.py`, `backend/auth_routes.py`, and `core/database.py` on `fix/lra-ebu-tech3342` after commit `76ec0daa412d1c16b7abe0dbb6ee66edaf492171`. The current FastAPI module contains 102 decorated application entries, including middleware/startup hooks; this is a static route review, not a penetration test.
+
+### 8.1 Positive changes verified
+
+- Audio uploads routed through `_write_upload_limited` are streamed in 1 MiB chunks and capped at 20 MiB per file; the helper removes partial files on errors and rejects empty files.
+- CSV imports inspected in the five YouTube import handlers read at most 5 MiB + 1 byte before parsing.
+- `POST /api/analyze-batch` now forwards the same `Request` to each call of `analyze(...)`, preserving the authenticated principal for result ownership when middleware is enabled.
+- The source separation upload uses the shared 20 MiB audio upload helper.
+- CI tests and source-package workflow for commit `76ec0da` completed successfully; Render Preview deployment for that commit reached `live`.
+
+### 8.2 Remaining authorization blockers observed in current code
+
+The global authentication middleware is opt-in. When disabled, `_request_owner` returns `None` for requests without a populated `request.state.user`; several handlers then execute unscoped SQL. When enabled, the middleware authenticates API requests, but authentication alone does not add owner predicates to handlers that do not scope their queries. Therefore enabling the middleware is not, by itself, an account-isolation fix.
+
+Concrete examples observed in the current route definitions:
+
+- `GET /api/analyze/jobs/{job_id}` selects a job by `id` only and has no `Request` parameter or owner predicate.
+- `PATCH /api/analyses/{analysis_id}/annotations` has no request principal and updates by analysis ID.
+- `GET /api/dataset/external-test-annotations`, review, readiness, evaluation, run-list, and CSV export routes include global dataset operations without caller ownership or role checks.
+- Timbre review and multi-instrument review handlers accept reviewer identity as form data; a submitted reviewer name is not an authenticated reviewer role.
+- Dataset readiness/model-evaluation endpoints query shared annotation tables globally.
+- YouTube Studio, Ads, traffic-source, retention, and music-section import/list/report/export routes shown in the current route inventory do not consistently accept a request principal or apply owner predicates.
+- Benchmark linking and shared benchmark reports require explicit classification and checks so private user analyses cannot be attached to or surfaced through shared reference endpoints.
+- Project/session parent-child links and analysis comparisons still require cross-owner validation for every linked record; a principal on the request does not establish that linked IDs belong to the same owner.
+
+### 8.3 Upload aggregate and resource-control gap
+
+The 20 MiB limit is per file. `POST /api/analyze-batch` accepts up to 12 files, and `POST /api/musicology/compare-melodies` accepts two separately bounded files. The current code does not demonstrate an aggregate request-byte ceiling, decoded-duration/sample ceiling, per-user quota, or global concurrency limit for these operations. Do not describe these controls as implemented until they are added and tested.
+
+### 8.4 Identity and storage boundary
+
+- Google OIDC routes are present but return service-unavailable until all required Google settings and identity tables are configured.
+- `core/database.py` remains a SQLite adapter and explicitly is not a PostgreSQL migration.
+- No evidence in this review establishes durable storage for uploaded audio or SQLite data on the current Render Free service.
+
+### 8.5 Release decision
+
+**HOLD remains in force.** Do not enable `TNMAA_ENFORCE_AUTH`, configure public Google sign-in, merge to `main`, or deploy Production based only on the successful Preview deployment and CI. Required next work is a route-by-route owner authorization layer, parent-child ownership tests with two synthetic users, reviewer/admin role enforcement, aggregate upload and resource limits, and verified persistent storage with backup/restore testing.
