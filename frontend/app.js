@@ -1091,3 +1091,68 @@ $('relativeCompareBtn')?.addEventListener('click',async()=>{
  finally{button.disabled=$('relativeTrackSelect').selectedOptions.length===0||$('relativeTrackSelect').selectedOptions.length>28;}
 });
 loadRelativeComparisonOptions();
+
+
+// Google account controls. Authentication enforcement is controlled server-side.
+const authButton=$('authButton');
+const authStatus=$('authStatus');
+function authText(key){
+ const current=lang?.value||'ar';
+ const labels={
+  ar:{login:'تسجيل الدخول عبر Google',logout:'تسجيل الخروج',checking:'التحقق من الحساب…',unavailable:'الدخول غير مهيّأ بعد',signed:'تم تسجيل الدخول'},
+  fr:{login:'Connexion avec Google',logout:'Déconnexion',checking:'Vérification du compte…',unavailable:'Connexion non configurée',signed:'Connecté'},
+  en:{login:'Sign in with Google',logout:'Sign out',checking:'Checking account…',unavailable:'Sign-in is not configured',signed:'Signed in'}
+ };
+ return (labels[current]||labels.ar)[key];
+}
+async function refreshAuthState(){
+ if(!authButton)return;
+ authButton.disabled=true;
+ authStatus.textContent=authText('checking');
+ try{
+  const response=await fetch('/api/auth/me',{credentials:'same-origin'});
+  if(response.ok){
+   authButton.textContent=authText('logout');
+   authButton.dataset.authenticated='true';
+   const payload=await response.json();
+   authStatus.textContent=payload.user?.display_name||payload.user?.email||authText('signed');
+  }else if(response.status===401){
+   authButton.textContent=authText('login');
+   authButton.dataset.authenticated='false';
+   authStatus.textContent='';
+  }else{
+   authButton.textContent=authText('login');
+   authButton.dataset.authenticated='false';
+   authStatus.textContent=authText('unavailable');
+  }
+ }catch(_error){
+  authButton.textContent=authText('login');
+  authButton.dataset.authenticated='false';
+  authStatus.textContent=authText('unavailable');
+ }
+ authButton.disabled=false;
+}
+authButton?.addEventListener('click',async()=>{
+ if(authButton.dataset.authenticated!=='true'){
+  window.location.assign('/api/auth/google/start');
+  return;
+ }
+ authButton.disabled=true;
+ const csrf=document.cookie.split('; ').find(item=>item.startsWith('tnmaa_csrf='))?.split('=').slice(1).join('=')||'';
+ try{
+  const response=await fetch('/api/auth/logout',{
+   method:'POST',
+   credentials:'same-origin',
+   headers:{'X-CSRF-Token':csrf}
+  });
+  if(!response.ok)throw new Error('logout failed');
+  window.location.reload();
+ }catch(_error){
+  authStatus.textContent='تعذّر تسجيل الخروج؛ أعد المحاولة.';
+  authButton.disabled=false;
+ }
+});
+lang?.addEventListener('change',()=>{
+ if(authButton)refreshAuthState();
+});
+refreshAuthState();
