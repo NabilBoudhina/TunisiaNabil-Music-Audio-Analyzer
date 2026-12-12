@@ -106,3 +106,37 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
 .audio-youtube-import .note,.audio-youtube-import .status{font-size:12px;line-height:1.65;color:var(--muted)}
 .audio-youtube-import .history-row{gap:10px}
 @media(max-width:650px){.audio-youtube-row{grid-template-columns:1fr}.audio-youtube-row button{width:100%}}
+
+
+/* TNMAA plan catalogue — non-transactional preview */
+.pricing-panel{overflow:hidden}.pricing-controls{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 18px}.pricing-controls label{display:grid;gap:6px;min-width:150px;color:var(--muted);font-size:12px}.pricing-controls select{padding:10px 12px;border:1px solid var(--line);border-radius:9px;background:#0b1929;color:var(--text);font:inherit}.pricing-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.plan-card{display:flex;flex-direction:column;min-width:0;padding:18px;border:1px solid var(--line);border-radius:15px;background:rgba(255,255,255,.025)}.plan-card.student-plan{border-color:rgba(77,163,255,.55)}.plan-card.pro-plan{background:linear-gradient(160deg,rgba(77,163,255,.10),rgba(255,255,255,.02))}.plan-top{display:flex;align-items:center;justify-content:space-between;gap:8px}.plan-top h3{margin:0;font-size:18px}.plan-pill{padding:4px 9px;border:1px solid var(--line);border-radius:99px;color:var(--muted);font-size:11px}.plan-price{margin:17px 0 2px;font-size:30px;font-weight:800;letter-spacing:-.5px}.plan-period{margin:0 0 12px;color:var(--muted);font-size:12px}.plan-card ul{padding-inline-start:20px;margin:10px 0 18px;line-height:1.9;color:var(--muted);font-size:13px}.plan-action{margin-top:auto;width:100%;opacity:.65;cursor:not-allowed}.plan-disclaimer{margin:18px 0 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:12px;line-height:1.8}@media(max-width:760px){.pricing-grid{grid-template-columns:1fr}.plan-card{padding:16px}.pricing-controls{display:grid;grid-template-columns:1fr 1fr}}@media(max-width:420px){.pricing-controls{grid-template-columns:1fr}}
+
+/* Relative comparison: neutral tables, no ranking or quality-score visual cues. */
+.relative-comparison-panel .dashboard-note{margin:12px 0;padding:12px 14px;border:1px solid var(--line);border-radius:10px;color:var(--muted);font-size:13px;line-height:1.8}
+.relative-metric{margin:18px 0;padding:14px;border:1px solid var(--line);border-radius:12px;overflow-x:auto}
+.relative-metric h3{margin:0 0 12px;font-size:15px}
+.relative-comparison-table{width:100%;border-collapse:collapse;min-width:420px;font-size:13px}
+.relative-comparison-table th,.relative-comparison-table td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:start}
+.relative-comparison-table th{color:var(--muted);font-weight:600;background:var(--surface-2,transparent)}
+.relative-comparison-table td:nth-child(2),.relative-comparison-table td:nth-child(3){font-variant-numeric:tabular-nums}
+.relative-comparison-panel .note{margin-top:14px;line-height:1.8;color:var(--muted)}
+
+.account-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.auth-button{background:var(--accent);color:#082032;border:0;border-radius:9px;padding:9px 13px;font-weight:700;cursor:pointer}
+.auth-button:disabled{opacity:.55;cursor:wait}
+#authStatus{font-size:12px;color:var(--muted);max-width:180px;overflow-wrap:anywhere}
+@media(max-width:560px){header{height:auto;min-height:72px;gap:10px;padding:10px 4vw}.account-controls{justify-content:flex-end}.auth-button{font-size:12px;padding:8px}}
+
+
+/* V1.6.1 · Music-first guided workflow */
+.workflow-guide{margin:18px 0 22px;padding:18px;border:1px solid #2c4965;border-radius:15px;background:linear-gradient(145deg,#13263b,#0e1b2d)}
+.workflow-guide-title{display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin-bottom:14px}
+.workflow-guide-title b{font-size:17px}.workflow-guide-title span,.workflow-note{color:var(--muted);font-size:12px}
+.workflow-steps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px}
+.workflow-steps li{min-width:0;padding:12px 10px;border:1px solid var(--line);border-radius:11px;background:#0d192a;display:flex;flex-direction:column;gap:5px}
+.workflow-steps li.current{border-color:#4d9eb2;background:#10283a}
+.workflow-steps li>b{color:var(--accent);font-size:11px;letter-spacing:.08em}
+.workflow-steps li>span{font-weight:700;font-size:13px}
+.workflow-steps li>small{color:var(--muted);font-size:10px;line-height:1.5}
+.workflow-note{margin:13px 0 0;line-height:1.8}
+@media(max-width:720px){.workflow-guide-title{display:block}.workflow-guide-title span{display:block;margin-top:3px}.workflow-steps{grid-template-columns:1fr 1fr}.workflow-steps li:first-child{grid-column:1/-1}}

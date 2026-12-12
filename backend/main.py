@@ -1,10 +1,11 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 import shutil, tempfile, os, sqlite3, json, io, csv, math, statistics, re
 from datetime import datetime, timezone
 from .analyzer import analyze_audio
+from .comparative_analysis import build_relative_comparison
 from .advanced import analyze_advanced, comparison
 from .vocal_melody import analyze_vocal_stem
 from .reports import build_analysis_pdf, build_project_pdf, _flatten_metrics
@@ -26,20 +27,148 @@ from .multilabel_instruments import multilabel_readiness, evaluate_multilabel_ba
 from .source_separation import demucs_available, separate_audio, validate_model, model_weights_cached, ALLOWED_MODELS
 import hashlib
 import uuid
-import asyncio, socket, logging, urllib.request, urllib.parse
+import asyncio, socket, logging, urllib.request, urllib.parse, secrets
 from .worker_supervisor import run_worker_with_retries, default_worker_command
 from .job_claims import claim_job_fenced, ensure_lease_columns, renew_lease, release_lease
 logger=logging.getLogger('tnmaa.api')
-from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR
+from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR, CORS_ALLOWED_ORIGINS
 
 ROOT=Path(__file__).resolve().parent.parent
 DB=DATABASE_PATH; DB.parent.mkdir(parents=True, exist_ok=True)
 app=FastAPI(title=APP_NAME,version=APP_VERSION)
-app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['*'])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allow_headers=['Content-Type', 'Authorization', 'X-CSRF-Token'],
+)
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
+MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_AUDIO_BATCH_FILES = 28
+MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
+# Keep heavyweight Demucs work off the ASGI event loop and serialize it on small instances.
+SOURCE_SEPARATION_SEMAPHORE = asyncio.Semaphore(1)
+
+# Keep memory-intensive musicology analyses off the ASGI event loop and bounded.
+MUSIC_ANALYSIS_SEMAPHORE = asyncio.Semaphore(1)
+
+
+async def _run_music_analysis(function, *args, **kwargs):
+    try:
+        await asyncio.wait_for(MUSIC_ANALYSIS_SEMAPHORE.acquire(), timeout=0.25)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Music analysis is busy. Please retry when the current job finishes.")
+    try:
+        return await asyncio.to_thread(function, *args, **kwargs)
+    finally:
+        MUSIC_ANALYSIS_SEMAPHORE.release()
+
+
+def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    """Hash a file incrementally so large audio stems are not loaded into RAM."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as source:
+        for chunk in iter(lambda: source.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _uploaded_size(upload: UploadFile) -> int:
+    """Return the buffered upload size without changing its read position."""
+    stream = upload.file
+    position = stream.tell()
+    try:
+        stream.seek(0, os.SEEK_END)
+        return int(stream.tell())
+    finally:
+        stream.seek(position)
+
+async def _limited_temp_upload(upload: UploadFile, suffix: str) -> str:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        destination = Path(tmp.name)
+    try:
+        await _write_upload_limited(upload, destination)
+        return str(destination)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+async def _write_upload_limited(upload: UploadFile, destination: Path) -> tuple[int, str]:
+    """Stream an audio upload to disk with a hard 20 MiB ceiling."""
+    total = 0
+    digest = hashlib.sha256()
+    try:
+        with destination.open("wb") as output:
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_AUDIO_UPLOAD_BYTES:
+                    raise HTTPException(413, "Audio file exceeds the 20 MB upload limit")
+                digest.update(chunk)
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        if total == 0:
+            raise HTTPException(400, "Audio file is empty")
+        return total, digest.hexdigest()
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+from core.database import SQLiteDatabase
+from .auth_routes import router as auth_router
+
+app.include_router(auth_router)
+
+@app.middleware("http")
+async def enforce_authenticated_api_access(request, call_next):
+    """Opt-in global API gate; enable with TNMAA_ENFORCE_AUTH=1 after migration."""
+    if os.environ.get("TNMAA_ENFORCE_AUTH", "").strip().lower() not in {"1", "true", "yes"}:
+        return await call_next(request)
+    path = request.url.path
+    if not path.startswith("/api/") or path == "/api/health" or path.startswith("/api/auth/") or request.method == "OPTIONS":
+        return await call_next(request)
+    from fastapi.responses import JSONResponse
+    from .auth_routes import resolve_current_user
+    from fastapi import HTTPException
+    try:
+        user = resolve_current_user(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        csrf_cookie = request.cookies.get("tnmaa_csrf", "")
+        csrf_header = request.headers.get("x-csrf-token", "")
+        origin = request.headers.get("origin", "")
+        if not csrf_cookie or not csrf_header or not secrets.compare_digest(csrf_cookie, csrf_header):
+            return JSONResponse({"detail": "CSRF validation failed"}, status_code=403)
+        if origin:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(origin)
+            if parsed.scheme != "https" or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+                return JSONResponse({"detail": "Invalid request origin"}, status_code=403)
+    request.state.user = user
+    return await call_next(request)
+
 
 def conn():
- c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
+ # Resolve DB at call time so tests and runtime overrides remain effective.
+ return SQLiteDatabase(DB).connect()
+
+def _request_owner(request: Request | None) -> str | None:
+ # Direct-call compatibility for unit tests and internal helpers.
+ if request is None:
+  return None
+ # Legacy single-workspace mode remains available until auth rollout is enabled.
+ user = getattr(request.state, "user", None)
+ if not isinstance(user, dict):
+  return None
+ owner = user.get("user_id")
+ return owner if isinstance(owner, str) and owner else None
 
 def init_db():
  with conn() as c:
@@ -140,9 +269,12 @@ def init_db():
    c.execute('INSERT OR IGNORE INTO benchmark_tracks(benchmark_set_id,year,title,artist,role,declared_domain) VALUES(?,?,?,?,?,?)',(set_row['id'],year,title,artist,role,domain))
 init_db()
 
-def store_result(result):
+def store_result(result, owner_user_id=None):
  with conn() as c:
-  cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False)))
+  if owner_user_id:
+   cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json,owner_user_id) VALUES(?,?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False),owner_user_id))
+  else:
+   cur=c.execute('INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)',(datetime.now(timezone.utc).isoformat(),result['file_name'],json.dumps(result,ensure_ascii=False)))
   result['analysis_id']=cur.lastrowid
  return result
 
@@ -235,47 +367,70 @@ async def recover_interrupted_analysis_jobs():
         rows=c.execute("SELECT id FROM analysis_jobs WHERE status IN ('queued','retryable') OR (status='running' AND (worker_lease_until='' OR worker_lease_until<=?)) ORDER BY created_at",(datetime.now(timezone.utc).isoformat(),)).fetchall()
     for row in rows: _schedule_analysis_job(row["id"])
 @app.post("/api/analyze/jobs")
-async def create_analysis_job(file: UploadFile=File(...), advanced: bool=Form(True)):
+async def create_analysis_job(request: Request, file: UploadFile=File(...), advanced: bool=Form(True)):
+    owner_user_id = _request_owner(request)
+    if owner_user_id:
+        from .ownership import require_owner_column, OwnershipSchemaUnavailable
+        try:
+            with conn() as c:
+                require_owner_column(c, "analysis_jobs")
+                require_owner_column(c, "analyses")
+        except OwnershipSchemaUnavailable as exc:
+            raise HTTPException(503, "Account ownership schema is not ready; analysis job was not created.") from exc
     suffix=Path(file.filename or "").suffix.lower()
     if suffix not in ALLOWED: raise HTTPException(400,"Supported formats: MP3, WAV, FLAC, OGG, M4A")
     job_id=uuid.uuid4().hex; job_dir=DATA_DIR/"analysis_jobs"/job_id
     job_dir.mkdir(parents=True,exist_ok=False)
-    source=job_dir/("source"+suffix); digest=hashlib.sha256()
+    source=job_dir/("source"+suffix)
     try:
-        with source.open("wb") as out:
-            while True:
-                chunk=await file.read(1024*1024)
-                if not chunk: break
-                digest.update(chunk); out.write(chunk)
-            out.flush(); os.fsync(out.fileno())
+        _, source_digest = await _write_upload_limited(file, source)
         now=datetime.now(timezone.utc).isoformat()
         with conn() as c:
-            c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),digest.hexdigest(),str(job_dir/"checkpoint.json"),int(advanced)))
+            if owner_user_id:
+                c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status,owner_user_id) VALUES(?,?,?,?,?,?,?,?, 'queued',?)",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced),owner_user_id))
+            else:
+                c.execute("INSERT INTO analysis_jobs(id,created_at,updated_at,file_name,source_path,source_sha256,checkpoint_path,advanced,status) VALUES(?,?,?,?,?,?,?,?, 'queued')",(job_id,now,now,file.filename or "audio",str(source),source_digest,str(job_dir/"checkpoint.json"),int(advanced)))
         _schedule_analysis_job(job_id)
         return {"job_id":job_id,"status":"queued","message":"Analysis accepted; poll the job endpoint for status."}
     except Exception:
         shutil.rmtree(job_dir,ignore_errors=True); raise
 @app.get("/api/analyze/jobs/{job_id}")
-def get_analysis_job(job_id: str):
-    with conn() as c: row=c.execute("SELECT id,created_at,updated_at,file_name,source_sha256,status,attempts,last_error,result_analysis_id FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
+def get_analysis_job(job_id: str, request: Request):
+    owner_user_id = _request_owner(request)
+    with conn() as c:
+        if owner_user_id:
+            from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+            try:
+                row = require_owned_record(c, "analysis_jobs", job_id, owner_user_id)
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503, "Account ownership schema is not ready.") from exc
+            except OwnedResourceNotFound:
+                raise HTTPException(404, "Analysis job not found")
+        else:
+            row=c.execute("SELECT * FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
     if not row: raise HTTPException(404,"Analysis job not found")
-    return dict(row)
+    fields=("id","created_at","updated_at","file_name","source_sha256","status","attempts","last_error","result_analysis_id")
+    return {key: row[key] for key in fields}
 
 @app.post('/api/analyze')
-async def analyze(file:UploadFile=File(...),advanced:bool=True):
+async def analyze(file:UploadFile=File(...),advanced:bool=True,request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  result=analyze_audio(temp,file.filename or 'audio')
-  if advanced:
-   try:
-    result['advanced']=analyze_advanced(temp)
-    try: result['musicology']=analyze_maqam_profile(temp)
-    except Exception as maqam_exc: result['musicology_error']=str(maqam_exc)
-   except Exception as exc: result['advanced_error']=str(exc)
-  return store_result(result)
+  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: temp=tmp.name
+  await _write_upload_limited(file, Path(temp))
+  def _analyze_audio_bundle():
+   result=analyze_audio(temp,file.filename or 'audio')
+   if advanced:
+    try:
+     result['advanced']=analyze_advanced(temp)
+     try: result['musicology']=analyze_maqam_profile(temp)
+     except Exception as maqam_exc: result['musicology_error']=str(maqam_exc)
+    except Exception as exc: result['advanced_error']=str(exc)
+   return result
+  result=await _run_music_analysis(_analyze_audio_bundle)
+  return store_result(result,_request_owner(request))
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Audio analysis failed: {exc}')
  finally:
@@ -287,8 +442,8 @@ async def phrase_analysis(file:UploadFile=File(...), window_s:float=8.0, hop_s:f
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  result=analyze_melodic_modal_timeline(temp,window_s=window_s,hop_s=hop_s)
+  temp=await _limited_temp_upload(file,suffix)
+  result=await _run_music_analysis(analyze_melodic_modal_timeline,temp,window_s=window_s,hop_s=hop_s)
   result['file_name']=file.filename or 'vocal_stem'
   return result
  except HTTPException: raise
@@ -302,8 +457,8 @@ async def melodic_detail(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  vocal=analyze_vocal_stem(temp)
+  temp=await _limited_temp_upload(file,suffix)
+  vocal=await _run_music_analysis(analyze_vocal_stem,temp)
   events=vocal.get('note_events',[])
   return {'file_name':file.filename or 'vocal_stem',
           'interval_analysis':intervals_from_note_events(events),
@@ -316,15 +471,20 @@ async def melodic_detail(file:UploadFile=File(...)):
 
 @app.post('/api/musicology/compare-melodies')
 async def compare_melodies(reference_file:UploadFile=File(...),comparison_file:UploadFile=File(...)):
+ # Two files are accepted, but the request is bounded before either file is
+ # decoded or copied to temporary storage.
+ total_bytes=_uploaded_size(reference_file)+_uploaded_size(comparison_file)
+ if total_bytes>2*MAX_AUDIO_UPLOAD_BYTES:
+  raise HTTPException(413,'Combined melody comparison exceeds the 40 MiB total upload limit')
  temps=[]
  try:
   extracted=[]
   for upload in (reference_file,comparison_file):
    suffix=Path(upload.filename or '').suffix.lower()
    if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
-   with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-    shutil.copyfileobj(upload.file,tmp); temps.append(tmp.name); extracted.append(analyze_vocal_stem(tmp.name))
-  result=compare_melodic_contours(extracted[0].get('note_events',[]),extracted[1].get('note_events',[]))
+   path=await _limited_temp_upload(upload,suffix)
+   temps.append(path); extracted.append(await _run_music_analysis(analyze_vocal_stem,path))
+  result=await _run_music_analysis(compare_melodic_contours,extracted[0].get('note_events',[]),extracted[1].get('note_events',[]))
   return {'reference_file':reference_file.filename or 'reference',
           'comparison_file':comparison_file.filename or 'comparison', **result}
  except HTTPException: raise
@@ -339,8 +499,9 @@ async def maqam_profile(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  return {'file_name':file.filename or 'audio', **analyze_maqam_profile(temp)}
+  temp=await _limited_temp_upload(file,suffix)
+  profile=await _run_music_analysis(analyze_maqam_profile,temp)
+  return {'file_name':file.filename or 'audio', **profile}
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Maqam profile analysis failed: {exc}')
  finally:
@@ -352,8 +513,8 @@ async def intelligent_music_analysis(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  result=analyze_intelligent_music(temp)
+  temp=await _limited_temp_upload(file,suffix)
+  result=await _run_music_analysis(analyze_intelligent_music,temp)
   result['file_name']=file.filename or 'audio'
   return result
  except HTTPException: raise
@@ -368,12 +529,12 @@ async def rhythm_pattern_analysis(file:UploadFile=File(...), beats_per_bar:int=F
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
+  temp=await _limited_temp_upload(file,suffix)
   pattern=None
   if reference_pattern.strip():
    try: pattern=[float(x.strip()) for x in reference_pattern.split(',') if x.strip()]
    except ValueError: raise HTTPException(400,'Reference pattern must be comma-separated numeric weights.')
-  result=analyze_rhythm_pattern(temp,beats_per_bar=beats_per_bar,subdivisions=subdivisions,reference_pattern=pattern)
+  result=await _run_music_analysis(analyze_rhythm_pattern,temp,beats_per_bar=beats_per_bar,subdivisions=subdivisions,reference_pattern=pattern)
   result['file_name']=file.filename or 'audio'
   return result
  except HTTPException: raise
@@ -388,8 +549,8 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  vocal=analyze_vocal_stem(temp)
+  temp=await _limited_temp_upload(file,suffix)
+  vocal=await _run_music_analysis(analyze_vocal_stem,temp)
   result=analyze_ornamentation_events(vocal.get('note_events',[]))
   result['file_name']=file.filename or 'vocal_stem'
   result['pitch_tracking_method']=vocal.get('method')
@@ -401,12 +562,15 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.post('/api/analyze-batch')
-async def analyze_batch(files:list[UploadFile]=File(...),advanced:bool=True):
+async def analyze_batch(files:list[UploadFile]=File(...),advanced:bool=True,request:Request=None):
  if not files: raise HTTPException(400,'Upload at least one audio file')
- if len(files)>12: raise HTTPException(400,'Maximum 12 files per batch')
+ if len(files)>MAX_AUDIO_BATCH_FILES: raise HTTPException(400,f'Maximum {MAX_AUDIO_BATCH_FILES} files per batch')
+ total_bytes=sum(_uploaded_size(file) for file in files)
+ if total_bytes>MAX_AUDIO_BATCH_UPLOAD_BYTES:
+  raise HTTPException(413,'Combined audio batch exceeds the 120 MiB total upload limit')
  results=[]
  for file in files:
-  results.append(await analyze(file,advanced))
+  results.append(await analyze(file,advanced,request))
  return {'count':len(results),'results':results}
 
 @app.post('/api/analyze-vocal-stem')
@@ -415,8 +579,8 @@ async def analyze_vocal(file:UploadFile=File(...)):
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp: shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  result=analyze_vocal_stem(temp)
+  temp=await _limited_temp_upload(file,suffix)
+  result=await _run_music_analysis(analyze_vocal_stem,temp)
   result['file_name']=file.filename or 'vocal_stem'
   return result
  except HTTPException: raise
@@ -425,38 +589,119 @@ async def analyze_vocal(file:UploadFile=File(...)):
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/analyses')
-def analyses():
- with conn() as c: rows=c.execute('SELECT id,created_at,file_name FROM analyses ORDER BY id DESC').fetchall()
+def analyses(request:Request):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   rows=c.execute('SELECT id,created_at,file_name FROM analyses WHERE owner_user_id=? ORDER BY id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute('SELECT id,created_at,file_name FROM analyses ORDER BY id DESC').fetchall()
  return [dict(x) for x in rows]
 
 @app.get('/api/analyses/{analysis_id}')
-def analysis_detail(analysis_id:int):
- with conn() as c: row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+def analysis_detail(analysis_id:int,request:Request):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
  if not row: raise HTTPException(404,'Analysis not found')
  return json.loads(row['result_json'])
 
 @app.post('/api/compare')
-def compare(payload:dict):
+def compare(payload:dict,request:Request):
  ref_id=payload.get('reference_id'); exp_id=payload.get('experimental_id')
  if not ref_id or not exp_id: raise HTTPException(400,'reference_id and experimental_id are required')
+ owner=_request_owner(request)
  with conn() as c:
-  r=c.execute('SELECT result_json FROM analyses WHERE id=?',(ref_id,)).fetchone(); e=c.execute('SELECT result_json FROM analyses WHERE id=?',(exp_id,)).fetchone()
+  if owner:
+   r=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(ref_id,owner)).fetchone()
+   e=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(exp_id,owner)).fetchone()
+  else:
+   r=c.execute('SELECT result_json FROM analyses WHERE id=?',(ref_id,)).fetchone()
+   e=c.execute('SELECT result_json FROM analyses WHERE id=?',(exp_id,)).fetchone()
  if not r or not e: raise HTTPException(404,'One or both analysis IDs were not found')
  a=json.loads(r['result_json']); b=json.loads(e['result_json'])
+
  return {'reference':{'id':ref_id,'file_name':a['file_name']},'experimental':{'id':exp_id,'file_name':b['file_name']},**comparison(a,b)}
 
+@app.post('/api/compare/relative')
+def relative_analysis_comparison(payload:dict,request:Request=None):
+ ids=payload.get('analysis_ids')
+ reference_id=payload.get('reference_id')
+ if not isinstance(ids,list) or not ids:
+  raise HTTPException(400,'analysis_ids must be a non-empty list')
+ if len(ids)>28:
+  raise HTTPException(400,'A maximum of 28 analyses can be compared at once')
+ if any(not isinstance(x,int) or isinstance(x,bool) for x in ids):
+  raise HTTPException(400,'analysis_ids must contain integer IDs')
+ if len(ids)!=len(set(ids)):
+  raise HTTPException(400,'analysis_ids must not contain duplicates')
+ if reference_id is not None and (not isinstance(reference_id,int) or isinstance(reference_id,bool) or reference_id not in ids):
+  raise HTTPException(400,'reference_id must be one of the selected analysis_ids')
+ placeholders=','.join('?' for _ in ids)
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders}) AND owner_user_id=?',(*ids,owner)).fetchall()
+  else:
+   rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders})',tuple(ids)).fetchall()
+ by_id={int(row['id']):row for row in rows}
+ missing=[analysis_id for analysis_id in ids if analysis_id not in by_id]
+ if missing:
+  raise HTTPException(404,detail={'message':'Some analyses were not found','missing_analysis_ids':missing})
+ tracks=[]
+ for analysis_id in ids:
+  row=by_id[analysis_id]
+  result=json.loads(row['result_json'])
+  tracks.append({'id':str(analysis_id),'title':row['file_name'],'metrics':_benchmark_numeric_metrics(result)})
+ metric_units={
+  'integrated_lufs_ebu_r128':'LUFS',
+  'lra_ebu_tech3342_lu':'LU',
+  'lra_approx_lu':'LU (approximation)',
+  'sample_peak_dbfs':'dBFS',
+  'true_peak_dbtp_16x':'dBTP (16x estimate)',
+  'true_peak_dbfs_4x':'dBFS (historical 4x estimate)',
+  'rms_dbfs':'dBFS',
+  'crest_factor_db':'dB',
+  'spectral_centroid_hz_mean':'Hz',
+  'spectral_bandwidth_hz_mean':'Hz',
+  'spectral_rolloff_85_hz_mean':'Hz',
+  'spectral_flatness_mean':'ratio',
+  'estimated_tempo_bpm':'BPM (estimated)',
+  'stereo_correlation':'correlation',
+  'side_to_mid_db':'dB',
+ }
+ result=build_relative_comparison(tracks,metric_units,reference_id=str(reference_id) if reference_id is not None else None)
+ result['tracks']=[{'id':int(t['id']),'title':t['title']} for t in result['tracks']]
+ result['reference_track_id']=reference_id
+ for metric in result['metrics']:
+  metric['reference_track_id']=reference_id
+  for value in metric['values']:
+   value['track_id']=int(value['track_id'])
+ return result
+
 @app.patch('/api/analyses/{analysis_id}/annotations')
-def annotate(analysis_id:int,payload:dict):
+def annotate(analysis_id:int,payload:dict,request:Request=None):
  labels=payload.get('sections',[])
  allowed={'Intro','Verse','Pre-Chorus','Chorus','Bridge','Outro','Instrumental','Other'}
  for s in labels:
   if s.get('label') not in allowed or not isinstance(s.get('start_seconds'),(int,float)) or not isinstance(s.get('end_seconds'),(int,float)) or s['start_seconds']<0 or s['end_seconds']<=s['start_seconds']:
    raise HTTPException(400,'Invalid section annotation')
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'analyses')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   row=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
   if not row: raise HTTPException(404,'Analysis not found')
   d=json.loads(row['result_json']); d['user_section_annotations']=labels
-  c.execute('UPDATE analyses SET result_json=? WHERE id=?',(json.dumps(d,ensure_ascii=False),analysis_id))
+  if owner: c.execute('UPDATE analyses SET result_json=? WHERE id=? AND owner_user_id=?',(json.dumps(d,ensure_ascii=False),analysis_id,owner))
+  else: c.execute('UPDATE analyses SET result_json=? WHERE id=?',(json.dumps(d,ensure_ascii=False),analysis_id))
  return {'analysis_id':analysis_id,'user_section_annotations':labels}
 
 # --- Music Project Management (v0.4.1) ---------------------------------------
@@ -464,32 +709,46 @@ def _utc_now():
  return datetime.now(timezone.utc).isoformat()
 
 @app.get('/api/projects')
-def list_projects():
+def list_projects(request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""").fetchall()
+  if owner:
+   rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id AND s.owner_user_id=?) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id AND pa.owner_user_id=? WHERE p.owner_user_id=? GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""",(owner,owner,owner)).fetchall()
+  else:
+   rows=c.execute("""SELECT p.*, COUNT(pa.analysis_id) AS analysis_count, (SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.updated_at DESC, p.id DESC""").fetchall()
  return [dict(r) for r in rows]
 
 @app.post('/api/projects')
-def create_project(payload:dict):
+def create_project(payload:dict,request:Request):
  name=str(payload.get('name','')).strip(); description=str(payload.get('description','')).strip()
  if not name or len(name)>120: raise HTTPException(400,'Project name is required and must be 120 characters or fewer')
  if len(description)>4000: raise HTTPException(400,'Project description is too long')
  now=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at) VALUES(?,?,?,?)',(name,description,now,now))
+  if owner:
+   cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?)',(name,description,now,now,owner))
+  else:
+   cur=c.execute('INSERT INTO projects(name,description,created_at,updated_at) VALUES(?,?,?,?)',(name,description,now,now))
   return dict(c.execute('SELECT * FROM projects WHERE id=?',(cur.lastrowid,)).fetchone())
 
 @app.get('/api/projects/{project_id}')
-def get_project(project_id:int):
+def get_project(project_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+  if owner:
+   project=c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY pa.added_at DESC',(owner,project_id,owner)).fetchall()
+   sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? AND owner_user_id=? ORDER BY created_at DESC',(project_id,owner)).fetchall()
+  else:
+   project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+   ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY pa.added_at DESC',(project_id,)).fetchall()
+   sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at DESC',(project_id,)).fetchall()
   if not project: raise HTTPException(404,'Project not found')
-  ars=c.execute('SELECT a.id,a.created_at,a.file_name,pa.added_at FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY pa.added_at DESC',(project_id,)).fetchall()
-  sessions=c.execute('SELECT id,title,purpose,notes,analysis_ids_json,created_at,updated_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at DESC',(project_id,)).fetchall()
  return {'project':dict(project),'analyses':[dict(r) for r in ars],'sessions':[{**dict(r),'analysis_ids':json.loads(r['analysis_ids_json'])} for r in sessions]}
 
 @app.patch('/api/projects/{project_id}')
-def update_project(project_id:int,payload:dict):
+def update_project(project_id:int,payload:dict,request:Request):
  fields={k:payload[k] for k in ('name','description') if k in payload}
  if 'name' in fields:
   fields['name']=str(fields['name']).strip()
@@ -499,75 +758,140 @@ def update_project(project_id:int,payload:dict):
   if len(fields['description'])>4000: raise HTTPException(400,'Project description is too long')
  if not fields: raise HTTPException(400,'No editable fields supplied')
  fields['updated_at']=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-  c.execute('UPDATE projects SET '+', '.join(f'{k}=?' for k in fields)+' WHERE id=?',(*fields.values(),project_id))
+  if owner:
+   exists=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+  else:
+   exists=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+  if not exists: raise HTTPException(404,'Project not found')
+  where=' WHERE id=? AND owner_user_id=?' if owner else ' WHERE id=?'
+  params=(*fields.values(),project_id,owner) if owner else (*fields.values(),project_id)
+  c.execute('UPDATE projects SET '+', '.join(f'{k}=?' for k in fields)+where,params)
+  if owner:
+   return dict(c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone())
   return dict(c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone())
 
 @app.delete('/api/projects/{project_id}')
-def delete_project(project_id:int):
+def delete_project(project_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
   c.execute('PRAGMA foreign_keys=ON')
-  cur=c.execute('DELETE FROM projects WHERE id=?',(project_id,))
+  if owner:
+   cur=c.execute('DELETE FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner))
+  else:
+   cur=c.execute('DELETE FROM projects WHERE id=?',(project_id,))
   if not cur.rowcount: raise HTTPException(404,'Project not found')
  return {'deleted':True,'project_id':project_id,'note':'Project links and sessions were deleted; source analyses were preserved.'}
 
 @app.post('/api/projects/{project_id}/analyses')
-def add_project_analyses(project_id:int,payload:dict):
+def add_project_analyses(project_id:int,payload:dict,request:Request):
  ids=payload.get('analysis_ids',[])
  if not isinstance(ids,list) or not ids or len(ids)>500 or any(not isinstance(x,int) or x<=0 for x in ids): raise HTTPException(400,'analysis_ids must be a non-empty list of positive integer IDs')
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-  ids=sorted(set(ids)); marks=','.join('?' for _ in ids); found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+  if owner:
+   project=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   ids=sorted(set(ids)); marks=','.join('?' for _ in ids)
+   found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()}
+  else:
+   project=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+   ids=sorted(set(ids)); marks=','.join('?' for _ in ids)
+   found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+  if not project: raise HTTPException(404,'Project not found')
   missing=sorted(set(ids)-found)
   if missing: raise HTTPException(404,detail={'message':'Analysis IDs not found','missing_ids':missing})
-  now=_utc_now(); c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids]); c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
+  now=_utc_now()
+  if owner:
+   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at,owner_user_id) VALUES(?,?,?,?)',[(project_id,x,now,owner) for x in ids])
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(now,project_id,owner))
+  else:
+   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
  return {'project_id':project_id,'added_analysis_ids':ids}
 
 @app.delete('/api/projects/{project_id}/analyses/{analysis_id}')
-def remove_project_analysis(project_id:int,analysis_id:int):
+def remove_project_analysis(project_id:int,analysis_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=?',(project_id,analysis_id))
+  if owner:
+   cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=? AND owner_user_id=?',(project_id,analysis_id,owner))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(_utc_now(),project_id,owner))
+  else:
+   cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=?',(project_id,analysis_id))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(_utc_now(),project_id))
   if not cur.rowcount: raise HTTPException(404,'Project-analysis link not found')
-  c.execute('UPDATE projects SET updated_at=? WHERE id=?',(_utc_now(),project_id))
  return {'removed':True,'project_id':project_id,'analysis_id':analysis_id,'note':'The source analysis remains in the analysis library.'}
 
 @app.get('/api/sessions')
-def list_sessions(project_id:int|None=None):
+def list_sessions(request:Request,project_id:int|None=None):
+ owner=_request_owner(request) if request else None
  with conn() as c:
-  if project_id is None: rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.created_at DESC').fetchall()
-  else: rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=? ORDER BY s.created_at DESC',(project_id,)).fetchall()
+  if owner and project_id is None:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.owner_user_id=? ORDER BY s.created_at DESC',(owner,owner)).fetchall()
+  elif owner:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.project_id=? AND s.owner_user_id=? ORDER BY s.created_at DESC',(owner,project_id,owner)).fetchall()
+  elif project_id is None:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.created_at DESC').fetchall()
+  else:
+   rows=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=? ORDER BY s.created_at DESC',(project_id,)).fetchall()
  return [{**dict(r),'analysis_ids':json.loads(r['analysis_ids_json'])} for r in rows]
 
 @app.post('/api/sessions')
-def create_session(payload:dict):
+def create_session(payload:dict,request:Request):
  project_id=payload.get('project_id'); title=str(payload.get('title','')).strip(); purpose=str(payload.get('purpose','')).strip(); notes=str(payload.get('notes','')).strip(); ids=payload.get('analysis_ids',[])
  if not isinstance(project_id,int) or project_id<=0: raise HTTPException(400,'project_id is required')
  if not title or len(title)>160: raise HTTPException(400,'Session title is required and must be 160 characters or fewer')
  if not isinstance(ids,list) or len(ids)>500 or any(not isinstance(x,int) or x<=0 for x in ids): raise HTTPException(400,'analysis_ids must be a list of positive integer IDs')
  if len(purpose)>500 or len(notes)>10000: raise HTTPException(400,'Purpose or notes exceed allowed length')
- ids=sorted(set(ids)); now=_utc_now()
+ ids=sorted(set(ids)); now=_utc_now(); owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
+  if owner:
+   project=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+  else:
+   project=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+  if not project: raise HTTPException(404,'Project not found')
   if ids:
-   marks=','.join('?' for _ in ids); found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+   marks=','.join('?' for _ in ids)
+   if owner:
+    found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()}
+   else:
+    found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
    if found!=set(ids): raise HTTPException(404,detail={'message':'One or more analyses were not found','missing_ids':sorted(set(ids)-found)})
-   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
-  cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now)); c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id)); row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(cur.lastrowid,)).fetchone()
+   if owner:
+    c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at,owner_user_id) VALUES(?,?,?,?)',[(project_id,x,now,owner) for x in ids])
+   else:
+    c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
+  if owner:
+   cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now,owner))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(now,project_id,owner))
+   row=c.execute('SELECT * FROM analysis_sessions WHERE id=? AND owner_user_id=?',(cur.lastrowid,owner)).fetchone()
+  else:
+   cur=c.execute('INSERT INTO analysis_sessions(project_id,title,purpose,notes,analysis_ids_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',(project_id,title,purpose,notes,json.dumps(ids),now,now))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
+   row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(cur.lastrowid,)).fetchone()
  return {**dict(row),'analysis_ids':ids}
 
 @app.get('/api/sessions/{session_id}')
-def get_session(session_id:int):
+def get_session(session_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?',(session_id,)).fetchone()
+  if owner:
+   row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.id=? AND s.owner_user_id=?',(owner,session_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT s.*,p.name AS project_name FROM analysis_sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?',(session_id,)).fetchone()
   if not row: raise HTTPException(404,'Analysis session not found')
   ids=json.loads(row['analysis_ids_json']); details=[]
   if ids:
-   marks=','.join('?' for _ in ids); details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks})',ids).fetchall()]
+   marks=','.join('?' for _ in ids)
+   if owner:
+    details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()]
+   else:
+    details=[dict(r) for r in c.execute(f'SELECT id,created_at,file_name FROM analyses WHERE id IN ({marks})',ids).fetchall()]
  return {**dict(row),'analysis_ids':ids,'analyses':details}
 
 @app.patch('/api/sessions/{session_id}')
-def update_session(session_id:int,payload:dict):
+def update_session(session_id:int,payload:dict,request:Request):
  fields={k:payload[k] for k in ('title','purpose','notes') if k in payload}
  if not fields: raise HTTPException(400,'No editable fields supplied')
  if 'title' in fields:
@@ -578,23 +902,38 @@ def update_session(session_id:int,payload:dict):
    fields[key]=str(fields[key]).strip()
    if len(fields[key])>limit: raise HTTPException(400,f'{key} is too long')
  fields['updated_at']=_utc_now()
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM analysis_sessions WHERE id=?',(session_id,)).fetchone(): raise HTTPException(404,'Analysis session not found')
-  c.execute('UPDATE analysis_sessions SET '+', '.join(f'{k}=?' for k in fields)+' WHERE id=?',(*fields.values(),session_id)); row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
+  if owner:
+   exists=c.execute('SELECT 1 FROM analysis_sessions WHERE id=? AND owner_user_id=?',(session_id,owner)).fetchone()
+   where=' WHERE id=? AND owner_user_id=?'; params=(*fields.values(),session_id,owner)
+  else:
+   exists=c.execute('SELECT 1 FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
+   where=' WHERE id=?'; params=(*fields.values(),session_id)
+  if not exists: raise HTTPException(404,'Analysis session not found')
+  c.execute('UPDATE analysis_sessions SET '+', '.join(f'{k}=?' for k in fields)+where,params)
+  if owner: row=c.execute('SELECT * FROM analysis_sessions WHERE id=? AND owner_user_id=?',(session_id,owner)).fetchone()
+  else: row=c.execute('SELECT * FROM analysis_sessions WHERE id=?',(session_id,)).fetchone()
  return {**dict(row),'analysis_ids':json.loads(row['analysis_ids_json'])}
 
 @app.get('/api/benchmarks')
 def list_benchmarks():
+ # Benchmark metadata is shared research material; linked private analysis
+ # identifiers and filenames are deliberately excluded from this public index.
  with conn() as c:
   sets=c.execute('SELECT * FROM benchmark_sets ORDER BY id').fetchall(); result=[]
   for item in sets:
-   tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year',(item['id'],)).fetchall(); result.append({'benchmark_set':dict(item),'tracks':[dict(t) for t in tracks]})
+   tracks=c.execute('SELECT * FROM benchmark_tracks WHERE benchmark_set_id=? ORDER BY year,id',(item['id'],)).fetchall()
+   safe_tracks=[]
+   for track in tracks:
+    row=dict(track); row.pop('linked_analysis_id',None); safe_tracks.append(row)
+   result.append({'benchmark_set':dict(item),'tracks':safe_tracks})
  return result
 
 # --- V0.9.7 · measured reference-benchmark dashboard ------------------------
 _BENCHMARK_METRICS = (
-    'integrated_lufs_ebu_r128', 'lra_approx_lu', 'sample_peak_dbfs',
-    'true_peak_dbfs_4x', 'rms_dbfs', 'crest_factor_db',
+    'integrated_lufs_ebu_r128', 'lra_ebu_tech3342_lu', 'lra_approx_lu', 'sample_peak_dbfs',
+    'true_peak_dbtp_16x', 'true_peak_dbfs_4x', 'rms_dbfs', 'crest_factor_db',
     'spectral_centroid_hz_mean', 'spectral_bandwidth_hz_mean',
     'spectral_rolloff_85_hz_mean', 'spectral_flatness_mean',
     'estimated_tempo_bpm', 'stereo_correlation', 'side_to_mid_db',
@@ -623,12 +962,19 @@ def _benchmark_numeric_metrics(result):
             values[f'advanced.melody_rhythm.{section}.{key}'] = float(value)
     return values
 
-def _benchmark_report(set_id:int):
+def _benchmark_report(set_id:int,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
         set_row=c.execute('SELECT * FROM benchmark_sets WHERE id=?',(set_id,)).fetchone()
         if not set_row:
             raise HTTPException(404,'Benchmark set not found')
-        tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(set_id,)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'analyses')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id AND a.owner_user_id=? WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(owner,set_id)).fetchall()
+        else:
+            tracks=c.execute('SELECT bt.*,a.file_name AS linked_file_name,a.result_json,a.created_at AS analysis_created_at FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.benchmark_set_id=? ORDER BY bt.year,bt.id',(set_id,)).fetchall()
     prepared=[]
     for row in tracks:
         item=dict(row)
@@ -636,6 +982,8 @@ def _benchmark_report(set_id:int):
         result=json.loads(raw) if raw else None
         item['measurements']=_benchmark_numeric_metrics(result) if result else {}
         item['analysis_available']=result is not None
+        if owner and result is None:
+            item['linked_analysis_id']=None
         prepared.append(item)
     reference_rows=[x for x in prepared if x['role']=='reference' and x['analysis_available']]
     metric_names=sorted({k for x in prepared if x['analysis_available'] for k in x['measurements']})
@@ -657,13 +1005,13 @@ def _benchmark_report(set_id:int):
     return {'benchmark_set':dict(set_row),'generated_at':datetime.now(timezone.utc).isoformat(),'tracks':prepared,'reference_summary':summaries,'linked_track_count':sum(1 for x in prepared if x['analysis_available']),'unlinked_track_count':sum(1 for x in prepared if not x['analysis_available']),'method_notes':['Only measurements stored in linked audio analyses are included; unlinked tracks remain missing.','Reference means and sample standard deviations are descriptive and use only linked tracks marked reference.','Experimental differences and z-scores describe deviation from the linked reference subset; they do not establish influence, copying, quality, or causation.','Metrics are compared only when present in the corresponding stored analysis; no imputation is performed.','LRA is an approximation and tempo is an algorithmic estimate; verify by listening.']}
 
 @app.get('/api/benchmarks/{set_id}/evolution')
-def benchmark_evolution(set_id: int):
+def benchmark_evolution(set_id: int,request:Request=None):
     """Year-by-year descriptive trends for linked reference analyses only.
 
     Experimental tracks are returned as separate observations and are never
     included in the reference trend fit.
     """
-    report = _benchmark_report(set_id)
+    report = _benchmark_report(set_id,request)
     tracks = report['tracks']
     reference_tracks = [x for x in tracks if x['role'] == 'reference' and x['analysis_available']]
     experimental_tracks = [x for x in tracks if x['role'] == 'experimental' and x['analysis_available']]
@@ -698,8 +1046,8 @@ def benchmark_evolution(set_id: int):
             ]}
 
 @app.get('/api/benchmarks/{set_id}/evolution.csv')
-def benchmark_evolution_csv(set_id: int):
-    data = benchmark_evolution(set_id)
+def benchmark_evolution_csv(set_id: int,request:Request=None):
+    data = benchmark_evolution(set_id,request)
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(['year','title','role','analysis_id','metric','value','trend_slope_per_year','trend_pearson_r','trend_reference_n'])
@@ -713,19 +1061,29 @@ def benchmark_evolution_csv(set_id: int):
 
 # --- V1.0.0 · transparent research-readiness and provenance audit -----------
 @app.get('/api/benchmarks/{set_id}/readiness')
-def benchmark_research_readiness(set_id: int):
-    report = _benchmark_report(set_id)
+def benchmark_research_readiness(set_id: int,request:Request=None):
+    report = _benchmark_report(set_id,request)
+    owner=_request_owner(request)
     with conn() as c:
-        metadata = c.execute("""SELECT COUNT(*) AS recordings,
-            SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
-            SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
-            FROM dataset_recording_metadata""").fetchone()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'dataset_recording_metadata')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            metadata = c.execute("""SELECT COUNT(*) AS recordings,
+                SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
+                SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
+                FROM dataset_recording_metadata WHERE owner_user_id=?""",(owner,)).fetchone()
+        else:
+            metadata = c.execute("""SELECT COUNT(*) AS recordings,
+                SUM(CASE WHEN rights_status != 'unknown' THEN 1 ELSE 0 END) AS documented_rights,
+                SUM(CASE WHEN source_reference != '' THEN 1 ELSE 0 END) AS source_references
+                FROM dataset_recording_metadata""").fetchone()
     metadata_summary = {k: int(metadata[k] or 0) for k in ('recordings','documented_rights','source_references')}
     return build_research_readiness(report, metadata_summary)
 
 @app.get('/api/benchmarks/{set_id}/readiness.csv')
-def benchmark_research_readiness_csv(set_id: int):
-    data = benchmark_research_readiness(set_id)
+def benchmark_research_readiness_csv(set_id: int,request:Request=None):
+    data = benchmark_research_readiness(set_id,request)
     output = io.StringIO(); writer = csv.writer(output)
     writer.writerow(['section','key','status','label','detail'])
     writer.writerow(['metric_coverage_header','metric','tracks_with_measurement','',''])
@@ -740,12 +1098,12 @@ def benchmark_research_readiness_csv(set_id: int):
         headers={'Content-Disposition':'attachment; filename=tnmaa_research_readiness_v1_0_0.csv'})
 
 @app.get('/api/benchmarks/{set_id}/report')
-def benchmark_report(set_id:int):
-    return _benchmark_report(set_id)
+def benchmark_report(set_id:int,request:Request=None):
+    return _benchmark_report(set_id,request)
 
 @app.get('/api/benchmarks/{set_id}/report.csv')
-def benchmark_report_csv(set_id:int):
-    report=_benchmark_report(set_id)
+def benchmark_report_csv(set_id:int,request:Request=None):
+    report=_benchmark_report(set_id,request)
     output=io.StringIO(); writer=csv.writer(output)
     writer.writerow(['benchmark_set','year','title','artist','role','analysis_id','file_name','metric','value','reference_mean','difference_from_reference_mean','z_score','reference_n'])
     for track in report['tracks']:
@@ -756,8 +1114,8 @@ def benchmark_report_csv(set_id:int):
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_reference_benchmark_v0_9_9.csv'})
 
 @app.get('/api/benchmarks/{set_id}/report.pdf')
-def benchmark_report_pdf(set_id:int,lang:str='ar'):
-    report=_benchmark_report(set_id)
+def benchmark_report_pdf(set_id:int,lang:str='ar',request:Request=None):
+    report=_benchmark_report(set_id,request)
     try:
         content=build_benchmark_pdf(report,lang=lang)
     except Exception as exc:
@@ -767,12 +1125,29 @@ def benchmark_report_pdf(set_id:int,lang:str='ar'):
     return Response(content=content,media_type='application/pdf',headers={'Content-Disposition':f'attachment; filename="{safe_name}"'})
 
 @app.post('/api/benchmark-tracks/{track_id}/link-analysis')
-def link_benchmark_analysis(track_id:int,payload:dict):
+def link_benchmark_analysis(track_id:int,payload:dict,request:Request=None):
  analysis_id=payload.get('analysis_id')
  if not isinstance(analysis_id,int) or analysis_id<=0: raise HTTPException(400,'analysis_id must be a positive integer')
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM analyses WHERE id=?',(analysis_id,)).fetchone(): raise HTTPException(404,'Analysis not found')
-  cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=?',(analysis_id,track_id))
+  if owner:
+   # A private analysis may only be linked to a benchmark track owned by
+   # the same account. Shared/legacy corpus tracks require a future explicit
+   # curator policy; do not silently permit cross-account linking.
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try:
+    require_owned_record(c,'benchmark_tracks',track_id,owner)
+    require_owned_record(c,'analyses',analysis_id,owner)
+   except OwnershipSchemaUnavailable as exc:
+    raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound:
+    raise HTTPException(404,'Benchmark track or analysis not found')
+   cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=? AND owner_user_id=?',(analysis_id,track_id,owner))
+  else:
+   # Backward-compatible single-workspace mode; authenticated requests never
+   # fall through to this unscoped branch.
+   if not c.execute('SELECT 1 FROM analyses WHERE id=?',(analysis_id,)).fetchone(): raise HTTPException(404,'Analysis not found')
+   cur=c.execute('UPDATE benchmark_tracks SET linked_analysis_id=? WHERE id=?',(analysis_id,track_id))
   if not cur.rowcount: raise HTTPException(404,'Benchmark track not found')
   row=c.execute('SELECT bt.*,a.file_name AS linked_file_name FROM benchmark_tracks bt LEFT JOIN analyses a ON a.id=bt.linked_analysis_id WHERE bt.id=?',(track_id,)).fetchone()
  return dict(row)
@@ -781,37 +1156,67 @@ def link_benchmark_analysis(track_id:int,payload:dict):
 # --- V1.1.0 · YouTube Studio metric snapshots and descriptive association ---
 _YT_FIELDS = ('views','impressions','impressions_ctr_pct','watch_time_hours','average_view_duration_seconds','average_percentage_viewed','likes','comments','shares','subscribers_gained')
 
-def _save_youtube_snapshot(item, source='manual', filename='', notes=''):
+def _save_youtube_snapshot(item, source='manual', filename='', notes='', owner_user_id=None):
     now=datetime.now(timezone.utc).isoformat()
     with conn() as c:
-        if item.get('benchmark_track_id') is not None:
+        if owner_user_id:
+            from .ownership import require_owner_column, require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+            try:
+                require_owner_column(c,'youtube_videos')
+                require_owner_column(c,'youtube_metric_snapshots')
+                if item.get('benchmark_track_id') is not None:
+                    require_owned_record(c,'benchmark_tracks',item['benchmark_track_id'],owner_user_id)
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            except OwnedResourceNotFound:
+                raise HTTPException(404,'Benchmark track not found')
+        elif item.get('benchmark_track_id') is not None:
             if not c.execute('SELECT id FROM benchmark_tracks WHERE id=?',(item['benchmark_track_id'],)).fetchone():
                 raise HTTPException(404,'Benchmark track not found')
-        existing=c.execute('SELECT id,benchmark_track_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
+        existing=c.execute('SELECT id,benchmark_track_id,owner_user_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone() if owner_user_id else c.execute('SELECT id,benchmark_track_id FROM youtube_videos WHERE video_id=?',(item['video_id'],)).fetchone()
         if existing:
+            if owner_user_id and existing['owner_user_id'] != owner_user_id:
+                raise HTTPException(404,'YouTube video not found')
             track_id=item.get('benchmark_track_id') if item.get('benchmark_track_id') is not None else existing['benchmark_track_id']
-            try: c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=?',(track_id,item.get('video_title') or '',now,item['video_id']))
-            except sqlite3.IntegrityError: raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
+            try:
+                if owner_user_id:
+                    c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=? AND owner_user_id=?',(track_id,item.get('video_title') or '',now,item['video_id'],owner_user_id))
+                else:
+                    c.execute('UPDATE youtube_videos SET benchmark_track_id=?,video_title=?,updated_at=? WHERE video_id=?',(track_id,item.get('video_title') or '',now,item['video_id']))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
         else:
-            try: c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at) VALUES(?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now))
-            except sqlite3.IntegrityError: raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
+            try:
+                if owner_user_id:
+                    c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now,owner_user_id))
+                else:
+                    c.execute('INSERT INTO youtube_videos(video_id,benchmark_track_id,video_title,created_at,updated_at) VALUES(?,?,?,?,?)',(item['video_id'],item.get('benchmark_track_id'),item.get('video_title') or '',now,now))
+            except sqlite3.IntegrityError:
+                raise HTTPException(409,'This benchmark track is already linked to another YouTube video')
         columns=','.join(_YT_FIELDS); values=','.join('?' for _ in _YT_FIELDS)
         params=[item.get(k) for k in _YT_FIELDS]
-        c.execute(f"""INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at)
-            VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET
-            {','.join(k+'=excluded.'+k for k in _YT_FIELDS)},data_source=excluded.data_source,
-            source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at""",
-            [item['video_id'],item['snapshot_date'],*params,source,filename,notes,now])
-        return dict(c.execute('SELECT * FROM youtube_metric_snapshots WHERE video_id=? AND snapshot_date=?',(item['video_id'],item['snapshot_date'])).fetchone())
+        updates=','.join(k+'=excluded.'+k for k in _YT_FIELDS)
+        if owner_user_id:
+            sql=(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at,owner_user_id) VALUES(?,?,{values},?,?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET '+updates+',data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at WHERE youtube_metric_snapshots.owner_user_id=excluded.owner_user_id')
+            args=[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now,owner_user_id]
+        else:
+            sql=(f'INSERT INTO youtube_metric_snapshots(video_id,snapshot_date,{columns},data_source,source_file_name,notes,created_at) VALUES(?,?,{values},?,?,?,?) ON CONFLICT(video_id,snapshot_date) DO UPDATE SET '+updates+',data_source=excluded.data_source,source_file_name=excluded.source_file_name,notes=excluded.notes,created_at=excluded.created_at')
+            args=[item['video_id'],item['snapshot_date'],*params,source,filename,notes,now]
+        c.execute(sql,args)
+        query='SELECT * FROM youtube_metric_snapshots WHERE video_id=? AND snapshot_date=?'; args=[item['video_id'],item['snapshot_date']]
+        if owner_user_id: query+=' AND owner_user_id=?'; args.append(owner_user_id)
+        row=c.execute(query,args).fetchone()
+        if row is None: raise HTTPException(404,'YouTube snapshot not found')
+        return dict(row)
 
 @app.post('/api/youtube/snapshots')
-def create_youtube_snapshot(payload:dict):
+def create_youtube_snapshot(payload:dict,request:Request):
     try: item=normalize_snapshot(payload)
     except ValueError as exc: raise HTTPException(400,str(exc))
-    return _save_youtube_snapshot(item,notes=str(payload.get('notes') or '')[:4000])
+    return _save_youtube_snapshot(item,notes=str(payload.get('notes') or '')[:4000],owner_user_id=_request_owner(request))
 
 @app.post('/api/youtube/import-csv')
-def import_youtube_csv(file:UploadFile=File(...)):
+def import_youtube_csv(request:Request,file:UploadFile=File(...)):
     if not file.filename or not file.filename.lower().endswith('.csv'): raise HTTPException(400,'Upload a CSV file exported from YouTube Studio')
     raw=file.file.read(5*1024*1024+1)
     if len(raw)>5*1024*1024: raise HTTPException(413,'CSV file exceeds 5 MB')
@@ -826,28 +1231,49 @@ def import_youtube_csv(file:UploadFile=File(...)):
                 conflict=c.execute('SELECT video_id FROM youtube_videos WHERE benchmark_track_id=? AND video_id<>?',(track_id,item['video_id'])).fetchone()
                 if conflict: raise HTTPException(409,f'Benchmark track {track_id} is already linked to another video')
     imported=[]
-    for item in rows: imported.append(_save_youtube_snapshot(item,source='youtube_studio_csv',filename=file.filename))
+    for item in rows: imported.append(_save_youtube_snapshot(item,source='youtube_studio_csv',filename=file.filename,owner_user_id=_request_owner(request)))
     return {'imported':len(imported),'source_file_name':file.filename,'snapshots':imported,
             'note':'Imported values are researcher-provided YouTube Studio exports; cumulative snapshots must not be summed.'}
 
 @app.get('/api/youtube/videos')
-def list_youtube_videos():
+def list_youtube_videos(request:Request):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT v.*,bt.year,bt.title AS benchmark_title,bt.role,
+        query='''SELECT v.*,bt.year,bt.title AS benchmark_title,bt.role,
           (SELECT COUNT(*) FROM youtube_metric_snapshots s WHERE s.video_id=v.video_id) AS snapshot_count,
           (SELECT MAX(snapshot_date) FROM youtube_metric_snapshots s WHERE s.video_id=v.video_id) AS latest_snapshot
-          FROM youtube_videos v LEFT JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id ORDER BY v.id""").fetchall()
+          FROM youtube_videos v LEFT JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id'''
+        args=()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_videos')
+                require_owner_column(c,'youtube_metric_snapshots')
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' WHERE v.owner_user_id=?'; args=(owner,)
+        query+=' ORDER BY v.id'
+        rows=c.execute(query,args).fetchall()
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube/benchmarks/{set_id}/report')
-def youtube_benchmark_report(set_id:int):
-    audio=_benchmark_report(set_id)
+def youtube_benchmark_report(set_id:int,request:Request=None):
+    audio=_benchmark_report(set_id,request)
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT v.video_id,v.video_title,v.benchmark_track_id,s.* FROM youtube_videos v
+        query="""SELECT v.video_id,v.video_title,v.benchmark_track_id,s.* FROM youtube_videos v
           JOIN youtube_metric_snapshots s ON s.video_id=v.video_id
           JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id
-          WHERE bt.benchmark_set_id=? AND s.snapshot_date=(SELECT MAX(s2.snapshot_date) FROM youtube_metric_snapshots s2 WHERE s2.video_id=v.video_id)
-          ORDER BY bt.year""",(set_id,)).fetchall()
+          WHERE bt.benchmark_set_id=? AND s.snapshot_date=(SELECT MAX(s2.snapshot_date) FROM youtube_metric_snapshots s2 WHERE s2.video_id=v.video_id)"""
+        args=[set_id]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_videos'); require_owner_column(c,'youtube_metric_snapshots')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND v.owner_user_id=? AND s.owner_user_id=?'; args.extend([owner,owner])
+        query+=' ORDER BY bt.year'
+        rows=c.execute(query,args).fetchall()
     snapshots={int(x['benchmark_track_id']):dict(x) for x in rows}
     tracks=[]; pairs=[]
     for track in audio['tracks']:
@@ -882,8 +1308,8 @@ def youtube_benchmark_report(set_id:int):
         'No missing values are imputed. Tracks without a video link or audio analysis remain unpaired.' ]}
 
 @app.get('/api/youtube/benchmarks/{set_id}/report.csv')
-def youtube_benchmark_report_csv(set_id:int):
-    data=youtube_benchmark_report(set_id); output=io.StringIO(); w=csv.writer(output)
+def youtube_benchmark_report_csv(set_id:int,request:Request=None):
+    data=youtube_benchmark_report(set_id,request); output=io.StringIO(); w=csv.writer(output)
     w.writerow(['year','track','role','video_id','snapshot_date','audio_analysis_available',*_YT_FIELDS])
     for t in data['tracks']:
         s=t['youtube_snapshot'] or {}
@@ -893,7 +1319,7 @@ def youtube_benchmark_report_csv(set_id:int):
 
 # --- V1.2.0 · Paid YouTube campaign research (separate from Studio snapshots) ---
 @app.post('/api/youtube-ads/import-csv')
-def import_youtube_ads_csv(file:UploadFile=File(...)):
+def import_youtube_ads_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a Google Ads campaign CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -901,32 +1327,53 @@ def import_youtube_ads_csv(file:UploadFile=File(...)):
     try: rows=parse_ads_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    saved=[]; now=datetime.now(timezone.utc).isoformat()
+    owner=_request_owner(request); saved=[]; now=datetime.now(timezone.utc).isoformat()
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for item in rows:
-            c.execute("""INSERT INTO youtube_ad_campaign_daily
-              (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-              ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
-              campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,
-              cost=excluded.cost,currency_code=excluded.currency_code,video_views=excluded.video_views,
-              conversions=excluded.conversions,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now))
+            if owner:
+                c.execute("""INSERT INTO youtube_ad_campaign_daily
+                  (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at,owner_user_id)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
+                  campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,cost=excluded.cost,
+                  currency_code=excluded.currency_code,video_views=excluded.video_views,conversions=excluded.conversions,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at
+                  WHERE youtube_ad_campaign_daily.owner_user_id=excluded.owner_user_id""",
+                  (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This ad-campaign key already exists under another account; data was not overwritten.')
+            else:
+                c.execute("""INSERT INTO youtube_ad_campaign_daily
+                  (campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(campaign_id,report_date,video_id) DO UPDATE SET
+                  campaign_name=excluded.campaign_name,impressions=excluded.impressions,clicks=excluded.clicks,cost=excluded.cost,
+                  currency_code=excluded.currency_code,video_views=excluded.video_views,conversions=excluded.conversions,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (item['campaign_id'],item['campaign_name'],item.get('video_id') or '',item['report_date'],item.get('impressions'),item.get('clicks'),item.get('cost'),item.get('currency_code'),item.get('video_views'),item.get('conversions'),file.filename[:255],now))
             saved.append(item)
     return {'imported':len(saved),'campaign_ids':sorted({x['campaign_id'] for x in saved}),
       'source_file_name':file.filename,'source':'researcher_supplied_paid_campaign_export',
       'note':'Paid campaign rows are stored separately from YouTube Studio snapshots. Cost is retained in the supplied currency; no currency conversion is performed.'}
 
 @app.get('/api/youtube-ads/campaigns')
-def list_youtube_ad_campaigns():
+def list_youtube_ad_campaigns(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT campaign_id,MAX(campaign_name) AS campaign_name,COUNT(*) AS daily_rows,
-          MIN(report_date) AS first_date,MAX(report_date) AS last_date,COUNT(DISTINCT currency_code) AS currencies
-          FROM youtube_ad_campaign_daily GROUP BY campaign_id ORDER BY campaign_name,campaign_id""").fetchall()
+        query="""SELECT campaign_id,MAX(campaign_name) AS campaign_name,COUNT(*) AS daily_rows,
+          MIN(report_date) AS first_date,MAX(report_date) AS last_date,COUNT(DISTINCT currency_code) AS currencies FROM youtube_ad_campaign_daily"""
+        args=()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' WHERE owner_user_id=?'; args=(owner,)
+        rows=c.execute(query+' GROUP BY campaign_id ORDER BY campaign_name,campaign_id',args).fetchall()
     return [dict(x) for x in rows]
 
 @app.post('/api/youtube-ads/campaigns/{campaign_id}/phase-report')
-def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
+def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict,request:Request=None):
     phases=payload.get('phases')
     if not isinstance(phases,dict) or 'during' not in phases or not ({'pre','post'} & set(phases)):
         raise HTTPException(400,"phases must include 'during' and at least one of 'pre' or 'post'")
@@ -945,9 +1392,15 @@ def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
     for left,right in zip(ordered,ordered[1:]):
         if right[0]<=left[1]: raise HTTPException(400,'Phase date ranges must not overlap')
     video_id=str(payload.get('video_id') or '').strip()
+    owner=_request_owner(request)
     with conn() as c:
         query='SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=?'; args=[campaign_id]
         if video_id: query+=' AND video_id=?'; args.append(video_id)
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND owner_user_id=?'; args.append(owner)
         rows=[dict(x) for x in c.execute(query+' ORDER BY report_date',args).fetchall()]
     if not rows: raise HTTPException(404,'No imported daily rows found for this campaign/video')
     phase_data={k:aggregate_phase(rows,v['start_date'],v['end_date']) for k,v in normalized.items()}
@@ -974,9 +1427,16 @@ def youtube_ad_campaign_phase_report(campaign_id:str,payload:dict):
         'Missing days are not treated as zero; days_with_data counts dates represented in the imported file.' ]}
 
 @app.get('/api/youtube-ads/campaigns/{campaign_id}/daily.csv')
-def youtube_ad_campaign_daily_csv(campaign_id:str):
+def youtube_ad_campaign_daily_csv(campaign_id:str,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute('SELECT campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name FROM youtube_ad_campaign_daily WHERE campaign_id=? ORDER BY report_date',(campaign_id,)).fetchall()
+        query='SELECT campaign_id,campaign_name,video_id,report_date,impressions,clicks,cost,currency_code,video_views,conversions,source_file_name FROM youtube_ad_campaign_daily WHERE campaign_id=?'; args=[campaign_id]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' AND owner_user_id=?'; args.append(owner)
+        rows=c.execute(query+' ORDER BY report_date',args).fetchall()
     if not rows: raise HTTPException(404,'Campaign not found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -985,7 +1445,7 @@ def youtube_ad_campaign_daily_csv(campaign_id:str):
 
 # --- V1.3.0 · Paid vs non-paid traffic-source impact research -----------------
 @app.post('/api/youtube-impact/import-traffic-csv')
-def import_youtube_traffic_source_csv(file:UploadFile=File(...)):
+def import_youtube_traffic_source_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a YouTube Studio traffic-source CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -993,17 +1453,33 @@ def import_youtube_traffic_source_csv(file:UploadFile=File(...)):
     try: rows=parse_traffic_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_traffic_source_daily
-              (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_traffic_source_daily
+              (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
               traffic_class=excluded.traffic_class,views=excluded.views,watch_time_hours=excluded.watch_time_hours,
               average_view_duration_seconds=excluded.average_view_duration_seconds,subscribers_gained=excluded.subscribers_gained,
               impressions=excluded.impressions,impressions_ctr_pct=excluded.impressions_ctr_pct,
-              source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now))
+              source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_traffic_source_daily.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This traffic-source key already exists under another account; data was not overwritten.')
+            else:
+                c.execute("""INSERT INTO youtube_traffic_source_daily
+                  (video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,report_date,traffic_source) DO UPDATE SET
+                  traffic_class=excluded.traffic_class,views=excluded.views,watch_time_hours=excluded.watch_time_hours,
+                  average_view_duration_seconds=excluded.average_view_duration_seconds,subscribers_gained=excluded.subscribers_gained,
+                  impressions=excluded.impressions,impressions_ctr_pct=excluded.impressions_ctr_pct,
+                  source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['report_date'],x['traffic_source'],x['traffic_class'],x.get('views'),x.get('watch_time_hours'),x.get('average_view_duration_seconds'),x.get('subscribers_gained'),x.get('impressions'),x.get('impressions_ctr_pct'),file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),'source_file_name':file.filename,
       'classification_counts':{k:sum(1 for x in rows if x['traffic_class']==k) for k in ('paid_advertising','organic_youtube','non_paid_other','unknown')},
@@ -1019,15 +1495,24 @@ def youtube_traffic_source_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_traffic_source_template_v1_3_0.csv'})
 
 @app.get('/api/youtube-impact/videos')
-def list_youtube_impact_videos():
+def list_youtube_impact_videos(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
-          COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily
-          GROUP BY video_id ORDER BY video_id""").fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
+              COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily WHERE owner_user_id=?
+              GROUP BY video_id ORDER BY video_id""",(owner,)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,COUNT(*) AS daily_source_rows,MIN(report_date) AS first_date,MAX(report_date) AS last_date,
+              COUNT(DISTINCT traffic_source) AS traffic_source_count FROM youtube_traffic_source_daily
+              GROUP BY video_id ORDER BY video_id""").fetchall()
     return [dict(x) for x in rows]
 
 @app.post('/api/youtube-impact/report')
-def youtube_paid_vs_nonpaid_report(payload:dict):
+def youtube_paid_vs_nonpaid_report(payload:dict,request:Request=None):
     video_id=str(payload.get('video_id') or '').strip(); campaign_id=str(payload.get('campaign_id') or '').strip()
     start=str(payload.get('start_date') or ''); end=str(payload.get('end_date') or '')
     if not video_id or not campaign_id: raise HTTPException(400,'video_id and campaign_id are required')
@@ -1035,9 +1520,18 @@ def youtube_paid_vs_nonpaid_report(payload:dict):
         start=datetime.strptime(start,'%Y-%m-%d').date().isoformat(); end=datetime.strptime(end,'%Y-%m-%d').date().isoformat()
     except ValueError: raise HTTPException(400,'start_date and end_date must use YYYY-MM-DD')
     if start>end: raise HTTPException(400,'start_date must not be after end_date')
+    owner=_request_owner(request)
     with conn() as c:
-        traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(video_id,start,end)).fetchall()]
-        ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(campaign_id,video_id,start,end)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_traffic_source_daily'); require_owner_column(c,'youtube_ad_campaign_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE owner_user_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(owner,video_id,start,end)).fetchall()]
+            ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE owner_user_id=? AND campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(owner,campaign_id,video_id,start,end)).fetchall()]
+        else:
+            traffic=[dict(x) for x in c.execute("""SELECT * FROM youtube_traffic_source_daily WHERE video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date,traffic_source""",(video_id,start,end)).fetchall()]
+            ads=[dict(x) for x in c.execute("""SELECT * FROM youtube_ad_campaign_daily WHERE campaign_id=? AND video_id=? AND report_date>=? AND report_date<=? ORDER BY report_date""",(campaign_id,video_id,start,end)).fetchall()]
     if not traffic: raise HTTPException(404,'No traffic-source rows found for this video and date range')
     if not ads: raise HTTPException(404,'No paid campaign rows found for this campaign, video and date range')
     source_summary=summarize_sources(traffic)
@@ -1062,9 +1556,16 @@ def youtube_paid_vs_nonpaid_report(payload:dict):
         'Missing dates are not treated as zero. Cost and rates are shown only when currency and required denominators are consistent.' ]}
 
 @app.get('/api/youtube-impact/traffic.csv')
-def youtube_traffic_source_export(video_id:str):
+def youtube_traffic_source_export(video_id:str,request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE video_id=? ORDER BY report_date,traffic_source""",(video_id,)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_traffic_source_daily')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE owner_user_id=? AND video_id=? ORDER BY report_date,traffic_source""",(owner,video_id)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,report_date,traffic_source,traffic_class,views,watch_time_hours,average_view_duration_seconds,subscribers_gained,impressions,impressions_ctr_pct,source_file_name FROM youtube_traffic_source_daily WHERE video_id=? ORDER BY report_date,traffic_source""",(video_id,)).fetchall()
     if not rows: raise HTTPException(404,'No traffic-source records found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -1073,7 +1574,7 @@ def youtube_traffic_source_export(video_id:str):
 
 # --- V1.4.0 · Audience retention and viewer-behaviour curve research ---------
 @app.post('/api/youtube-retention/import-csv')
-def import_youtube_retention_csv(file:UploadFile=File(...)):
+def import_youtube_retention_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a researcher-prepared audience-retention CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1081,15 +1582,29 @@ def import_youtube_retention_csv(file:UploadFile=File(...)):
     try: rows=parse_retention_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_retention_points
-              (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_retention_points
+              (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
               retention_pct=excluded.retention_pct,relative_retention_pct=excluded.relative_retention_pct,
-              segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now))
+              segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_retention_points.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This retention-point key already exists under another account; data was not overwritten.')
+            else:
+                c.execute("""INSERT INTO youtube_retention_points
+                  (video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(video_id,video_time_seconds,sample_type) DO UPDATE SET
+                  retention_pct=excluded.retention_pct,relative_retention_pct=excluded.relative_retention_pct,
+                  segment_label=excluded.segment_label,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['video_time_seconds'],x['retention_pct'],x.get('relative_retention_pct'),x.get('segment_label') or '',x.get('sample_type') or '',file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),
       'sample_types':sorted({x.get('sample_type') or '' for x in rows}),
@@ -1104,18 +1619,35 @@ def youtube_retention_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_audience_retention_template_v1_4_0.csv'})
 
 @app.get('/api/youtube-retention/videos')
-def list_youtube_retention_videos():
+def list_youtube_retention_videos(request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
-          MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
-          FROM youtube_retention_points GROUP BY video_id,sample_type ORDER BY video_id,sample_type""").fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
+              MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? GROUP BY video_id,sample_type ORDER BY video_id,sample_type""",(owner,)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,sample_type,COUNT(*) AS point_count,MIN(video_time_seconds) AS first_time_seconds,
+              MAX(video_time_seconds) AS last_time_seconds,MAX(source_file_name) AS source_file_name
+              FROM youtube_retention_points GROUP BY video_id,sample_type ORDER BY video_id,sample_type""").fetchall()
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube-retention/report')
-def youtube_retention_report(video_id:str,sample_type:str=''):
+def youtube_retention_report(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
-          FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()]
+        else:
+            rows=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
     if not rows: raise HTTPException(404,'No retention curve points found for this video and sample type')
     try: result=analyze_retention_points(rows)
     except ValueError as exc: raise HTTPException(422,str(exc))
@@ -1123,10 +1655,18 @@ def youtube_retention_report(video_id:str,sample_type:str=''):
       'analysis':result}
 
 @app.get('/api/youtube-retention/points.csv')
-def youtube_retention_points_csv(video_id:str,sample_type:str=''):
+def youtube_retention_points_csv(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
-          FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,video_time_seconds,retention_pct,relative_retention_pct,segment_label,sample_type,source_file_name
+              FROM youtube_retention_points WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()
     if not rows: raise HTTPException(404,'No retention curve points found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -1136,7 +1676,7 @@ def youtube_retention_points_csv(video_id:str,sample_type:str=''):
 
 # --- V1.5.0 · Musical structure × audience-retention alignment --------------
 @app.post('/api/youtube-structure-retention/import-csv')
-def import_youtube_music_sections_csv(file:UploadFile=File(...)):
+def import_youtube_music_sections_csv(file:UploadFile=File(...),request:Request=None):
     if not file.filename or not file.filename.lower().endswith('.csv'):
         raise HTTPException(400,'Upload a researcher-prepared musical-sections CSV file')
     raw=file.file.read(5*1024*1024+1)
@@ -1144,16 +1684,31 @@ def import_youtube_music_sections_csv(file:UploadFile=File(...)):
     try: rows=parse_music_sections_csv(raw.decode('utf-8-sig'))
     except UnicodeDecodeError: raise HTTPException(400,'CSV must use UTF-8 encoding')
     except ValueError as exc: raise HTTPException(400,str(exc))
-    now=datetime.now(timezone.utc).isoformat(); saved=0
+    owner=_request_owner(request); now=datetime.now(timezone.utc).isoformat(); saved=0
     with conn() as c:
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
         for x in rows:
-            c.execute("""INSERT INTO youtube_music_sections
-              (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
+            if owner:
+                c.execute("""INSERT INTO youtube_music_sections
+              (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at,owner_user_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
               section_label=excluded.section_label,end_seconds=excluded.end_seconds,mean_lufs=excluded.mean_lufs,
               rms_dbfs=excluded.rms_dbfs,spectral_centroid_hz=excluded.spectral_centroid_hz,tempo_bpm=excluded.tempo_bpm,
-              energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
-              (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now))
+              energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at
+              WHERE youtube_music_sections.owner_user_id=excluded.owner_user_id""",
+              (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now,owner))
+                if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'This music-section key already exists under another account; data was not overwritten.')
+            else:
+                c.execute("""INSERT INTO youtube_music_sections
+                  (video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,spectral_centroid_hz,tempo_bpm,energy,source_file_name,created_at)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(video_id,start_seconds,sample_type) DO UPDATE SET
+                  section_label=excluded.section_label,end_seconds=excluded.end_seconds,mean_lufs=excluded.mean_lufs,
+                  rms_dbfs=excluded.rms_dbfs,spectral_centroid_hz=excluded.spectral_centroid_hz,tempo_bpm=excluded.tempo_bpm,
+                  energy=excluded.energy,source_file_name=excluded.source_file_name,created_at=excluded.created_at""",
+                  (x['video_id'],x['section_label'],x['start_seconds'],x['end_seconds'],x.get('sample_type') or '',x.get('mean_lufs'),x.get('rms_dbfs'),x.get('spectral_centroid_hz'),x.get('tempo_bpm'),x.get('energy'),file.filename[:255],now))
             saved+=1
     return {'imported':saved,'video_ids':sorted({x['video_id'] for x in rows}),
       'sample_types':sorted({x.get('sample_type') or '' for x in rows}),'source_file_name':file.filename,
@@ -1167,13 +1722,24 @@ def youtube_music_sections_template():
     return StreamingResponse(iter([output.getvalue()]),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':'attachment; filename=tnmaa_music_sections_retention_template_v1_5_0.csv'})
 
 @app.get('/api/youtube-structure-retention/report')
-def youtube_music_structure_retention_report(video_id:str,sample_type:str=''):
+def youtube_music_structure_retention_report(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
-          WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
-        sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
-          spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
-          WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()]
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_retention_points'); require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY video_time_seconds""",(owner,video_id,sample_type)).fetchall()]
+            sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY start_seconds""",(owner,video_id,sample_type)).fetchall()]
+        else:
+            curves=[dict(x) for x in c.execute("""SELECT video_id,video_time_seconds,retention_pct,sample_type FROM youtube_retention_points
+              WHERE video_id=? AND sample_type=? ORDER BY video_time_seconds""",(video_id,sample_type)).fetchall()]
+            sections=[dict(x) for x in c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()]
     if not curves: raise HTTPException(404,'No retention curve points found for this video and sample type')
     if not sections: raise HTTPException(404,'No researcher-labelled musical sections found for this video and sample type')
     try: result=analyze_structure_retention(curves,sections)
@@ -1182,11 +1748,20 @@ def youtube_music_structure_retention_report(video_id:str,sample_type:str=''):
       'retention_source_files':sorted({x['source_file_name'] for x in curves if x.get('source_file_name')}),'analysis':result}
 
 @app.get('/api/youtube-structure-retention/sections.csv')
-def youtube_music_sections_export(video_id:str,sample_type:str=''):
+def youtube_music_sections_export(video_id:str,sample_type:str='',request:Request=None):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
-          spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
-          WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try: require_owner_column(c,'youtube_music_sections')
+            except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE owner_user_id=? AND video_id=? AND sample_type=? ORDER BY start_seconds""",(owner,video_id,sample_type)).fetchall()
+        else:
+            rows=c.execute("""SELECT video_id,section_label,start_seconds,end_seconds,sample_type,mean_lufs,rms_dbfs,
+              spectral_centroid_hz,tempo_bpm,energy,source_file_name FROM youtube_music_sections
+              WHERE video_id=? AND sample_type=? ORDER BY start_seconds""",(video_id,sample_type)).fetchall()
     if not rows: raise HTTPException(404,'No musical sections found')
     output=io.StringIO(); w=csv.writer(output); w.writerow(rows[0].keys())
     for r in rows: w.writerow(list(r))
@@ -1196,7 +1771,8 @@ def youtube_music_sections_export(video_id:str,sample_type:str=''):
 
 # --- Statistical Analysis & Research Intelligence (v0.4.3) --------------------
 @app.post('/api/statistics/analyze')
-def statistics_analysis(payload:dict):
+def statistics_analysis(payload:dict,request:Request=None):
+ owner=_request_owner(request)
  project_id=payload.get('project_id')
  analysis_ids=payload.get('analysis_ids')
  selected_metrics=payload.get('metrics')
@@ -1205,15 +1781,30 @@ def statistics_analysis(payload:dict):
  if project_id is not None:
   if not isinstance(project_id,int) or project_id<=0: raise HTTPException(400,'project_id must be a positive integer')
   with conn() as c:
-   if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-   rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try:
+     require_owner_column(c,'projects'); require_owner_column(c,'project_analyses'); require_owner_column(c,'analyses')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    if not c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone(): raise HTTPException(404,'Project not found')
+    rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.id',(owner,project_id,owner)).fetchall()
+   else:
+    if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
+    rows=c.execute('SELECT a.id,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
  elif analysis_ids is not None:
   if not isinstance(analysis_ids,list) or len(analysis_ids)<2 or len(analysis_ids)>500 or any(not isinstance(x,int) or x<=0 for x in analysis_ids):
    raise HTTPException(400,'analysis_ids must contain 2 to 500 positive integer IDs')
   ids=sorted(set(analysis_ids))
   if len(ids)<2: raise HTTPException(400,'At least two distinct analysis IDs are required')
   marks=','.join('?' for _ in ids)
-  with conn() as c: rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({marks}) ORDER BY id',ids).fetchall()
+  with conn() as c:
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'analyses')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE owner_user_id=? AND id IN ({marks}) ORDER BY id',[owner,*ids]).fetchall()
+   else:
+    rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({marks}) ORDER BY id',ids).fetchall()
  else:
   raise HTTPException(400,'Provide project_id or analysis_ids')
  if analysis_ids is not None and len(rows)!=len(set(analysis_ids)):
@@ -1232,14 +1823,21 @@ def statistics_analysis(payload:dict):
  except Exception as exc: raise HTTPException(500,f'Statistical analysis failed: {exc}')
 
 @app.get('/api/export.xlsx')
-def export_xlsx():
+def export_xlsx(request:Request=None):
  try:
   import pandas as pd
+  owner=_request_owner(request)
   with conn() as c:
-   rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
-   projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.id").fetchall()
-   sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.id").fetchall()
-   benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id LEFT JOIN analyses a ON a.id=bt.linked_analysis_id ORDER BY bt.year").fetchall()
+   if owner:
+    rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()
+    projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id AND s.owner_user_id=?) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id AND pa.owner_user_id=? WHERE p.owner_user_id=? GROUP BY p.id ORDER BY p.id",(owner,owner,owner)).fetchall()
+    sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id AND p.owner_user_id=? WHERE s.owner_user_id=? ORDER BY s.id",(owner,owner)).fetchall()
+    benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id AND bs.owner_user_id=? LEFT JOIN analyses a ON a.id=bt.linked_analysis_id AND a.owner_user_id=? WHERE bt.owner_user_id=? ORDER BY bt.year",(owner,owner,owner)).fetchall()
+   else:
+    rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
+    projects=c.execute("SELECT p.*,COUNT(pa.analysis_id) AS analysis_count,(SELECT COUNT(*) FROM analysis_sessions s WHERE s.project_id=p.id) AS session_count FROM projects p LEFT JOIN project_analyses pa ON pa.project_id=p.id GROUP BY p.id ORDER BY p.id").fetchall()
+    sessions=c.execute("SELECT s.id,s.project_id,p.name AS project_name,s.title,s.purpose,s.notes,s.analysis_ids_json,s.created_at,s.updated_at FROM analysis_sessions s JOIN projects p ON p.id=s.project_id ORDER BY s.id").fetchall()
+    benchmarks=c.execute("SELECT bs.name AS benchmark_set,bt.year,bt.title,bt.artist,bt.role,bt.declared_domain,bt.linked_analysis_id,a.file_name AS linked_file_name,bt.notes FROM benchmark_tracks bt JOIN benchmark_sets bs ON bs.id=bt.benchmark_set_id LEFT JOIN analyses a ON a.id=bt.linked_analysis_id ORDER BY bt.year").fetchall()
   if not rows and not projects: raise HTTPException(404,'No research data to export yet')
   flat=[]; bands=[]; advanced=[]
   for row in rows:
@@ -1271,9 +1869,11 @@ def export_xlsx():
  except Exception as exc: raise HTTPException(500,str(exc))
 
 @app.get('/api/reports/analysis/{analysis_id}.pdf')
-def analysis_pdf_report(analysis_id:int,lang:str='en'):
+def analysis_pdf_report(analysis_id:int,lang:str='en',request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+  if owner: row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else: row=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
  if not row: raise HTTPException(404,'Analysis not found')
  result=json.loads(row['result_json']); result.update({'analysis_id':row['id'],'created_at':row['created_at']})
  try:
@@ -1283,12 +1883,18 @@ def analysis_pdf_report(analysis_id:int,lang:str='en'):
  except Exception as exc: raise HTTPException(500,f'PDF report generation failed: {exc}')
 
 @app.get('/api/reports/project/{project_id}.pdf')
-def project_pdf_report(project_id:int,lang:str='en'):
+def project_pdf_report(project_id:int,lang:str='en',request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+  if owner:
+   project=c.execute('SELECT * FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.created_at,a.id',(owner,project_id,owner)).fetchall()
+   sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? AND owner_user_id=? ORDER BY created_at',(project_id,owner)).fetchall()
+  else:
+   project=c.execute('SELECT * FROM projects WHERE id=?',(project_id,)).fetchone()
+   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.created_at,a.id',(project_id,)).fetchall()
+   sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at',(project_id,)).fetchall()
   if not project: raise HTTPException(404,'Project not found')
-  rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.created_at,a.id',(project_id,)).fetchall()
-  sessions=c.execute('SELECT title,purpose,notes,created_at FROM analysis_sessions WHERE project_id=? ORDER BY created_at',(project_id,)).fetchall()
   linked_ids=[r['id'] for r in rows]
   benchmarks=[]
   if linked_ids:
@@ -1303,14 +1909,20 @@ def project_pdf_report(project_id:int,lang:str='en'):
  except Exception as exc: raise HTTPException(500,f'PDF report generation failed: {exc}')
 
 @app.get('/api/export.csv')
-def export_csv(project_id:int|None=None):
+def export_csv(project_id:int|None=None,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
   if project_id is None:
-   rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall(); project_name='All_Analyses'
+   if owner: rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()
+   else: rows=c.execute('SELECT id,created_at,file_name,result_json FROM analyses ORDER BY id').fetchall()
+   project_name='All_Analyses'
   else:
-   project=c.execute('SELECT name FROM projects WHERE id=?',(project_id,)).fetchone()
+   if owner: project=c.execute('SELECT name FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   else: project=c.execute('SELECT name FROM projects WHERE id=?',(project_id,)).fetchone()
    if not project: raise HTTPException(404,'Project not found')
-   rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall(); project_name=f'Project_{project_id}'
+   if owner: rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id AND a.owner_user_id=? WHERE pa.project_id=? AND pa.owner_user_id=? ORDER BY a.id',(owner,project_id,owner)).fetchall()
+   else: rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.result_json FROM project_analyses pa JOIN analyses a ON a.id=pa.analysis_id WHERE pa.project_id=? ORDER BY a.id',(project_id,)).fetchall()
+   project_name=f'Project_{project_id}'
  if not rows: raise HTTPException(404,'No analyses available for CSV export')
  buf=io.StringIO(newline='')
  writer=csv.writer(buf)
@@ -1355,21 +1967,35 @@ def _save_recording_metadata(c, digest, partition, metadata):
     fields=['recording_title','artist_or_performer','country','region','tradition','genre','subgenre']
     values=[(metadata.get(k) or '').strip() for k in fields]
     values += [year,(metadata.get('source_reference') or '').strip(),status,(metadata.get('license_name') or '').strip(),(metadata.get('metadata_notes') or '').strip(),now,now]
-    c.execute("INSERT INTO dataset_recording_metadata(file_sha256,dataset_partition,recording_title,artist_or_performer,country,region,tradition,genre,subgenre,recording_year,source_reference,rights_status,license_name,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(file_sha256,dataset_partition) DO UPDATE SET recording_title=excluded.recording_title,artist_or_performer=excluded.artist_or_performer,country=excluded.country,region=excluded.region,tradition=excluded.tradition,genre=excluded.genre,subgenre=excluded.subgenre,recording_year=excluded.recording_year,source_reference=excluded.source_reference,rights_status=excluded.rights_status,license_name=excluded.license_name,notes=excluded.notes,updated_at=excluded.updated_at", [digest,partition,*values])
+    owner=metadata.get('owner_user_id')
+    if owner:
+        c.execute("INSERT INTO dataset_recording_metadata(file_sha256,dataset_partition,recording_title,artist_or_performer,country,region,tradition,genre,subgenre,recording_year,source_reference,rights_status,license_name,notes,created_at,updated_at,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(file_sha256,dataset_partition) DO UPDATE SET recording_title=excluded.recording_title,artist_or_performer=excluded.artist_or_performer,country=excluded.country,region=excluded.region,tradition=excluded.tradition,genre=excluded.genre,subgenre=excluded.subgenre,recording_year=excluded.recording_year,source_reference=excluded.source_reference,rights_status=excluded.rights_status,license_name=excluded.license_name,notes=excluded.notes,updated_at=excluded.updated_at,owner_user_id=excluded.owner_user_id", [digest,partition,*values,owner])
+    else:
+        c.execute("INSERT INTO dataset_recording_metadata(file_sha256,dataset_partition,recording_title,artist_or_performer,country,region,tradition,genre,subgenre,recording_year,source_reference,rights_status,license_name,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(file_sha256,dataset_partition) DO UPDATE SET recording_title=excluded.recording_title,artist_or_performer=excluded.artist_or_performer,country=excluded.country,region=excluded.region,tradition=excluded.tradition,genre=excluded.genre,subgenre=excluded.subgenre,recording_year=excluded.recording_year,source_reference=excluded.source_reference,rights_status=excluded.rights_status,license_name=excluded.license_name,notes=excluded.notes,updated_at=excluded.updated_at", [digest,partition,*values])
 
 @app.get('/api/dataset/music-taxonomy')
 def get_music_taxonomy(): return MUSIC_TAXONOMY
 
 @app.get('/api/dataset/recording-metadata')
-def list_recording_metadata(partition: str = ''):
+def list_recording_metadata(partition: str = '',request:Request=None):
     if partition and partition not in ('training','external_test'): raise HTTPException(400,'partition must be training or external_test')
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute('SELECT * FROM dataset_recording_metadata'+(' WHERE dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC',((partition,) if partition else ())).fetchall()
+        if owner:
+            query='SELECT * FROM dataset_recording_metadata WHERE owner_user_id=?'+(' AND dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC'
+            params=(owner,partition) if partition else (owner,)
+        else:
+            query='SELECT * FROM dataset_recording_metadata'+(' WHERE dataset_partition=?' if partition else '')+' ORDER BY updated_at DESC'
+            params=(partition,) if partition else ()
+        rows=c.execute(query,params).fetchall()
     return [dict(r) for r in rows]
 
 @app.get('/api/dataset/recording-metadata.csv')
-def export_recording_metadata_csv():
-    with conn() as c: rows=c.execute('SELECT * FROM dataset_recording_metadata ORDER BY dataset_partition,country,genre,recording_title').fetchall()
+def export_recording_metadata_csv(request:Request=None):
+    owner=_request_owner(request)
+    with conn() as c:
+        if owner: rows=c.execute('SELECT * FROM dataset_recording_metadata WHERE owner_user_id=? ORDER BY dataset_partition,country,genre,recording_title',(owner,)).fetchall()
+        else: rows=c.execute('SELECT * FROM dataset_recording_metadata ORDER BY dataset_partition,country,genre,recording_title').fetchall()
     if not rows: raise HTTPException(404,'No recording provenance metadata is available yet')
     cols=['file_sha256','dataset_partition','recording_title','artist_or_performer','country','region','tradition','genre','subgenre','recording_year','source_reference','rights_status','license_name','notes','created_at','updated_at']
     buf=io.StringIO(newline=''); writer=csv.writer(buf); writer.writerow(cols)
@@ -1386,22 +2012,27 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
                                   annotator: str = Form(''), annotation_source: str = Form('human-listening'), notes: str = Form(''),
                                   recording_title: str = Form(''), artist_or_performer: str = Form(''), country: str = Form(''), region: str = Form(''),
                                   tradition: str = Form(''), genre: str = Form(''), subgenre: str = Form(''), recording_year: str = Form(''),
-                                  source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form('')):
+                                  source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form(''), request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  if instrument_family not in TIMBRE_FAMILIES: raise HTTPException(400,'Unknown instrument family label')
  if not (0 <= start_s < end_s) or end_s-start_s < .5: raise HTTPException(400,'Select a valid segment of at least 0.5 seconds')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-   shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
-  features=extract_timbre_segment_features(temp,start_s,end_s)
+  temp=await _limited_temp_upload(file,suffix)
+  digest=_sha256_file(Path(temp))
+  features=await _run_music_analysis(extract_timbre_segment_features,temp,start_s,end_s)
+  owner=_request_owner(request)
   with conn() as c:
-   cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-    (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
+   if owner:
+    cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False),owner))
+   else:
+    cur=c.execute('INSERT INTO timbre_dataset_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
    annotation_id=cur.lastrowid
-   _save_recording_metadata(c,digest,'training',locals())
+   metadata=locals(); metadata['owner_user_id']=owner
+   _save_recording_metadata(c,digest,'training',metadata)
   return {'annotation_id':annotation_id,'file_name':file.filename or 'audio','file_sha256':digest,'start_s':start_s,'end_s':end_s,'instrument_family':instrument_family,'instrument_label':instrument_label,'features':features,
           'notice':'Features are stored with your human-supplied label. TNMAA does not infer or verify instrument identity.'}
  except HTTPException: raise
@@ -1411,83 +2042,153 @@ async def create_timbre_annotation(file: UploadFile = File(...), start_s: float 
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/dataset/timbre-annotations')
-def list_timbre_annotations():
+def list_timbre_annotations(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+  if owner:
+   rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+                    COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
+                    FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id DESC''',(owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
                     COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
                     FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id DESC''').fetchall()
  return [dict(r) for r in rows]
 
 @app.get('/api/dataset/annotation-quality')
-def timbre_annotation_quality():
+def timbre_annotation_quality(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations ORDER BY id').fetchall()]
-  reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews').fetchall()]
+  if owner:
+   rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+   reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews WHERE owner_user_id=?',(owner,)).fetchall()]
+  else:
+   rows=[dict(r) for r in c.execute('SELECT id,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+   reviews=[dict(r) for r in c.execute('SELECT annotation_id,status,reviewer,review_note FROM timbre_annotation_reviews').fetchall()]
  return annotation_quality_report(rows,reviews)
 
 @app.get('/api/dataset/annotator-agreement')
-def get_annotator_agreement(partition: str = 'training', label_field: str = 'instrument_family'):
+def get_annotator_agreement(partition: str = 'training', label_field: str = 'instrument_family', request: Request = None):
  if partition not in ('training','external_test'):
   raise HTTPException(400,'partition must be training or external_test')
  if label_field not in ('instrument_family','instrument_label'):
   raise HTTPException(400,'label_field must be instrument_family or instrument_label')
  table='timbre_dataset_annotations' if partition=='training' else 'external_test_annotations'
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} ORDER BY id').fetchall()]
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,table)
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else:
+   rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} ORDER BY id').fetchall()]
  result=pairwise_annotator_agreement(rows,label_field=label_field)
  result['dataset_partition']=partition
  return result
 
 @app.patch('/api/dataset/timbre-annotations/{annotation_id}/review')
-def review_timbre_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_timbre_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''), request: Request = None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
-  if not exists: raise HTTPException(404,'Annotation not found')
-  c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?)
-               ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at''',
-            (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
+  if owner:
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try:
+    require_owned_record(c,'timbre_dataset_annotations',annotation_id,owner)
+   except OwnershipSchemaUnavailable as exc:
+    raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound:
+    raise HTTPException(404,'Annotation not found')
+  else:
+   exists=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
+   if not exists: raise HTTPException(404,'Annotation not found')
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'timbre_annotation_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at,owner_user_id) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at
+                WHERE timbre_annotation_reviews.owner_user_id=excluded.owner_user_id''',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now(),owner))
+   if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'Review record is owned by another account.')
+  else:
+   c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?)
+                ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at''',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.post('/api/dataset/multi-instrument-labels')
-def create_multi_instrument_label(annotation_id: int = Form(...), instrument_label: str = Form(...), confidence: float = Form(1.0), annotator: str = Form(''), evidence_note: str = Form('')):
+def create_multi_instrument_label(annotation_id: int = Form(...), instrument_label: str = Form(...), confidence: float = Form(1.0), annotator: str = Form(''), evidence_note: str = Form(''),request:Request=None):
  label=instrument_label.strip()
  if not label or len(label)>120: raise HTTPException(422,'instrument_label must contain 1–120 characters')
  if not 0 <= confidence <= 1: raise HTTPException(422,'confidence must be between 0 and 1')
+ owner=_request_owner(request)
  with conn() as c:
-  parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
+  if owner: parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=? AND owner_user_id=?',(annotation_id,owner)).fetchone()
+  else: parent=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
   if not parent: raise HTTPException(404,'Training segment annotation not found')
   try:
-   cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at) VALUES(?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now()))
+   if owner: cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at,owner_user_id) VALUES(?,?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now(),owner))
+   else: cur=c.execute('INSERT INTO multi_instrument_presence_labels(annotation_id,instrument_label,confidence,annotator,evidence_note,created_at) VALUES(?,?,?,?,?,?)',(annotation_id,label,float(confidence),annotator.strip(),evidence_note.strip(),_utc_now()))
   except sqlite3.IntegrityError:
    raise HTTPException(409,'This instrument label already exists for the selected segment')
  return {'label_id':cur.lastrowid,'annotation_id':annotation_id,'instrument_label':label,'confidence':confidence,'review_status':'pending','notice':'Human-supplied instrument presence label. It is excluded from model evaluation until accepted by a reviewer.'}
 
 @app.get('/api/dataset/multi-instrument-labels')
-def list_multi_instrument_labels():
+def list_multi_instrument_labels(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
+  if owner:
+   rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
+                    FROM multi_instrument_presence_labels l JOIN timbre_dataset_annotations a ON a.id=l.annotation_id AND a.owner_user_id=?
+                    LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE l.owner_user_id=? ORDER BY l.id DESC''',(owner,owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT l.*,a.file_name,a.file_sha256,a.start_s,a.end_s,COALESCE(r.status,'pending') AS segment_review_status
                     FROM multi_instrument_presence_labels l JOIN timbre_dataset_annotations a ON a.id=l.annotation_id
                     LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY l.id DESC''').fetchall()
  return [dict(r) for r in rows]
 
 @app.patch('/api/dataset/multi-instrument-labels/{label_id}/review')
-def review_multi_instrument_label(label_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_multi_instrument_label(label_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''),request:Request=None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=?',(label_id,)).fetchone()
-  if not exists: raise HTTPException(404,'Multi-instrument label not found')
-  c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id))
+  if owner:
+   exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=? AND owner_user_id=?',(label_id,owner)).fetchone()
+   if not exists: raise HTTPException(404,'Multi-instrument label not found')
+   c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=? AND owner_user_id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id,owner))
+  else:
+   exists=c.execute('SELECT id FROM multi_instrument_presence_labels WHERE id=?',(label_id,)).fetchone()
+   if not exists: raise HTTPException(404,'Multi-instrument label not found')
+   c.execute('UPDATE multi_instrument_presence_labels SET review_status=?,reviewer=?,review_note=?,reviewed_at=? WHERE id=?',(status,reviewer,review_note.strip(),_utc_now(),label_id))
  return {'label_id':label_id,'review_status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
-def _accepted_multilabel_rows(c):
- rows=c.execute('''SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
-      FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted'
-      JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' ORDER BY a.id''').fetchall()
+def _dataset_owner_ready(c,owner):
+ if not owner: return
+ from .ownership import require_owner_column, OwnershipSchemaUnavailable
+ try:
+  for table in ('timbre_dataset_annotations','timbre_annotation_reviews','multi_instrument_presence_labels'):
+   require_owner_column(c,table)
+ except OwnershipSchemaUnavailable as exc:
+  raise HTTPException(503,'Account ownership schema is not ready.') from exc
+
+def _accepted_multilabel_rows(c,owner=None):
+ _dataset_owner_ready(c,owner)
+ if owner:
+  rows=c.execute("""SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
+       FROM timbre_dataset_annotations a
+       JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted' AND ar.owner_user_id=?
+       JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' AND l.owner_user_id=?
+       WHERE a.owner_user_id=? ORDER BY a.id""",(owner,owner,owner)).fetchall()
+ else:
+  rows=c.execute("""SELECT a.id AS annotation_id,a.file_sha256,a.feature_json,l.instrument_label AS labels_json
+       FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews ar ON ar.annotation_id=a.id AND ar.status='accepted'
+       JOIN multi_instrument_presence_labels l ON l.annotation_id=a.id AND l.review_status='accepted' ORDER BY a.id""").fetchall()
  grouped={}
  for row in rows:
   key=row['annotation_id']
@@ -1496,63 +2197,84 @@ def _accepted_multilabel_rows(c):
  return list(grouped.values())
 
 @app.get('/api/dataset/multi-instrument-readiness')
-def multi_instrument_dataset_readiness():
+def multi_instrument_dataset_readiness(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=_accepted_multilabel_rows(c)
-  pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending'").fetchone()['n']
-  rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected'").fetchone()['n']
+  _dataset_owner_ready(c,owner)
+  rows=_accepted_multilabel_rows(c,owner)
+  if owner:
+   pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending' AND owner_user_id=?",(owner,)).fetchone()['n']
+   rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected' AND owner_user_id=?",(owner,)).fetchone()['n']
+  else:
+   pending=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='pending'").fetchone()['n']
+   rejected=c.execute("SELECT COUNT(*) n FROM multi_instrument_presence_labels WHERE review_status='rejected'").fetchone()['n']
  result=multilabel_readiness(rows)
  result['label_review_counts']={'pending':int(pending),'rejected':int(rejected),'accepted':sum(len(x['labels']) for x in rows)}
  return result
 
 @app.post('/api/dataset/multi-instrument-baseline-evaluation')
-def multi_instrument_baseline_evaluation():
- with conn() as c: rows=_accepted_multilabel_rows(c)
- try:
-  return evaluate_multilabel_baseline(rows)
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+def multi_instrument_baseline_evaluation(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c: rows=_accepted_multilabel_rows(c,owner)
+ try: return evaluate_multilabel_baseline(rows)
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.get('/api/dataset/instrument-readiness')
-def instrument_dataset_readiness():
- with conn() as c: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+def instrument_dataset_readiness(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
  return dataset_readiness(rows)
 
 @app.post('/api/dataset/instrument-baseline-evaluation')
-def instrument_baseline_evaluation():
- with conn() as c: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
- try:
-  return evaluate_nearest_centroid(rows)
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+def instrument_baseline_evaluation(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else: rows=[dict(r) for r in c.execute('SELECT file_sha256,instrument_family,feature_json FROM timbre_dataset_annotations ORDER BY id').fetchall()]
+ try: return evaluate_nearest_centroid(rows)
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.post('/api/dataset/instrument-model-comparison')
-def instrument_model_comparison(repeats: int = 10):
- if repeats < 3 or repeats > 30:
-  raise HTTPException(422, detail='repeats must be between 3 and 30')
+def instrument_model_comparison(repeats: int = 10,request:Request=None):
+ if repeats < 3 or repeats > 30: raise HTTPException(422, detail='repeats must be between 3 and 30')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  review_counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,owner)).fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,owner)).fetchall()}
+  else:
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_model_comparison(rows,repeats=repeats)
   result['annotation_policy']={'included':'accepted annotations only','review_status_counts':{k:int(review_counts.get(k,0)) for k in ('accepted','pending','rejected')},'excluded_pending':int(review_counts.get('pending',0)),'excluded_rejected':int(review_counts.get('rejected',0))}
   return result
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 @app.post('/api/dataset/instrument-repeated-evaluation')
-def instrument_repeated_evaluation(repeats: int = 10):
- if repeats < 3 or repeats > 30:
-  raise HTTPException(422, detail='repeats must be between 3 and 30')
+def instrument_repeated_evaluation(repeats: int = 10,request:Request=None):
+ if repeats < 3 or repeats > 30: raise HTTPException(422, detail='repeats must be between 3 and 30')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  review_counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   _dataset_owner_ready(c,owner)
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,owner)).fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,owner)).fetchall()}
+  else:
+   rows=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   review_counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_repeated_grouped_holdout(rows,repeats=repeats)
   result['annotation_policy']={'included':'accepted annotations only','review_status_counts':{k:int(review_counts.get(k,0)) for k in ('accepted','pending','rejected')},'excluded_pending':int(review_counts.get('pending',0)),'excluded_rejected':int(review_counts.get('rejected',0))}
   return result
- except ValueError as exc:
-  raise HTTPException(409,detail=str(exc))
+ except ValueError as exc: raise HTTPException(409,detail=str(exc))
 
 
 @app.post('/api/dataset/external-test-annotations')
@@ -1561,24 +2283,37 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
                                           annotator: str = Form(''), annotation_source: str = Form('human-listening'),
                                           notes: str = Form(''), recording_title: str = Form(''), artist_or_performer: str = Form(''), country: str = Form(''), region: str = Form(''),
                                           tradition: str = Form(''), genre: str = Form(''), subgenre: str = Form(''), recording_year: str = Form(''),
-                                          source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form('')):
+                                          source_reference: str = Form(''), rights_status: str = Form('unknown'), license_name: str = Form(''), metadata_notes: str = Form(''), request: Request = None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
  if instrument_family not in TIMBRE_FAMILIES: raise HTTPException(400,'Unknown instrument family label')
  if not (0 <= start_s < end_s) or end_s-start_s < .5: raise HTTPException(400,'Select a valid segment of at least 0.5 seconds')
  temp=None
  try:
-  with tempfile.NamedTemporaryFile(delete=False,suffix=suffix) as tmp:
-   shutil.copyfileobj(file.file,tmp); temp=tmp.name
-  digest=hashlib.sha256(Path(temp).read_bytes()).hexdigest()
+  temp=await _limited_temp_upload(file,suffix)
+  digest=_sha256_file(Path(temp))
+  owner=_request_owner(request)
   with conn() as c:
-   training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'timbre_dataset_annotations')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? AND owner_user_id=? LIMIT 1',(digest,owner)).fetchone()
+   else:
+    training_match=c.execute('SELECT 1 FROM timbre_dataset_annotations WHERE file_sha256=? LIMIT 1',(digest,)).fetchone()
   if training_match:
    raise HTTPException(409,'This exact source file exists in the training dataset. External test recordings must be independent.')
-  features=extract_timbre_segment_features(temp,start_s,end_s)
+  features=await _run_music_analysis(extract_timbre_segment_features,temp,start_s,end_s)
   with conn() as c:
-   cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-    (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
+   if owner:
+    from .ownership import require_owner_column, OwnershipSchemaUnavailable
+    try: require_owner_column(c,'external_test_annotations')
+    except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+    cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False),owner))
+   else:
+    cur=c.execute('INSERT INTO external_test_annotations(created_at,file_name,file_sha256,start_s,end_s,instrument_family,instrument_label,annotator,annotation_source,notes,feature_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+     (_utc_now(),file.filename or 'audio',digest,float(start_s),float(end_s),instrument_family,instrument_label.strip(),annotator.strip(),annotation_source.strip() or 'human-listening',notes.strip(),json.dumps(features,ensure_ascii=False)))
    annotation_id=cur.lastrowid
    _save_recording_metadata(c,digest,'external_test',locals())
   return {'annotation_id':annotation_id,'file_name':file.filename or 'audio','file_sha256':digest,
@@ -1591,29 +2326,64 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/dataset/external-test-annotations')
-def list_external_test_annotations():
+def list_external_test_annotations(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,COALESCE(r.status,\'pending\') AS review_status,COALESCE(r.reviewer,"") AS reviewer,COALESCE(r.review_note,"") AS review_note FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id ORDER BY a.id DESC').fetchall()
+  query='''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+           COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
+           FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id'''
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_annotations')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute(query+' WHERE a.owner_user_id=? ORDER BY a.id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute(query+' ORDER BY a.id DESC').fetchall()
  return [dict(r) for r in rows]
 
 @app.patch('/api/dataset/external-test-annotations/{annotation_id}/review')
-def review_external_test_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_external_test_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''), request: Request = None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM external_test_annotations WHERE id=?',(annotation_id,)).fetchone()
-  if not exists: raise HTTPException(404,'External annotation not found')
-  c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at',
-            (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
+  if owner:
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try: require_owned_record(c,'external_test_annotations',annotation_id,owner)
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound: raise HTTPException(404,'External annotation not found')
+  else:
+   exists=c.execute('SELECT id FROM external_test_annotations WHERE id=?',(annotation_id,)).fetchone()
+   if not exists: raise HTTPException(404,'External annotation not found')
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at,owner_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at WHERE external_test_reviews.owner_user_id=excluded.owner_user_id',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now(),owner))
+   if c.execute('SELECT changes()').fetchone()[0] == 0: raise HTTPException(409,'Review record is owned by another account.')
+  else:
+   c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at',
+             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
 
 @app.get('/api/dataset/external-test-readiness')
-def external_test_readiness():
+def external_test_readiness(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted'").fetchall()]
-  external=[dict(r) for r in c.execute('SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,\'pending\') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id').fetchall()]
-  counts={row['review_status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations'); require_owner_column(c,'external_test_annotations')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=?",(owner,)).fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,'pending') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=?",(owner,)).fetchall()]
+   counts={row['review_status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,)).fetchall()}
+  else:
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted'").fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,COALESCE(r.status,'pending') AS review_status FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id").fetchall()]
+   counts={row['review_status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS review_status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  train_hashes={r['file_sha256'] for r in training}
  accepted=[r for r in external if r['review_status']=='accepted']
  accepted_hashes={r['file_sha256'] for r in accepted}
@@ -1621,20 +2391,26 @@ def external_test_readiness():
  train_classes=sorted({r['instrument_family'] for r in training})
  ext_counts={label:len({r['file_sha256'] for r in accepted if r['instrument_family']==label}) for label in train_classes}
  missing=[label for label in train_classes if ext_counts.get(label,0)==0]
- return {'training_classes':train_classes,'accepted_external_annotations':len(accepted),
-         'external_source_recordings':len(accepted_hashes),'external_recordings_by_training_class':ext_counts,
-         'review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')},
-         'source_hash_overlap_count':len(overlap),'source_hash_overlap':overlap,
-         'missing_external_classes':missing,
-         'status':'ready_for_external_evaluation' if len(train_classes)>=3 and accepted and not overlap and not missing else 'external_data_collection_needed',
-         'notes':['Only accepted external annotations are eligible.','At least one independent external source recording per training class is required to run; three or more per class are recommended for more informative class-level estimates.','External data must remain frozen and must not be used for model selection or tuning.']}
+ return {'training_classes':train_classes,'accepted_external_annotations':len(accepted),'external_source_recordings':len(accepted_hashes),'external_recordings_by_training_class':ext_counts,'review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')},'source_hash_overlap_count':len(overlap),'source_hash_overlap':overlap,'missing_external_classes':missing,'status':'ready_for_external_evaluation' if len(train_classes)>0 and not missing and not overlap else 'not_ready'}
 
 @app.post('/api/dataset/external-test-evaluation')
-def external_test_evaluation():
+def external_test_evaluation(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
-  counts={row['status']:row['n'] for row in c.execute('SELECT COALESCE(r.status,\'pending\') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,\'pending\')').fetchall()}
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations')
+    require_owner_column(c,'external_test_annotations')
+    require_owner_column(c,'external_test_runs')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,)).fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' AND a.owner_user_id=? ORDER BY a.id",(owner,)).fetchall()]
+   counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id WHERE a.owner_user_id=? GROUP BY COALESCE(r.status,'pending')",(owner,)).fetchall()}
+  else:
+   training=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM timbre_dataset_annotations a JOIN timbre_annotation_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   external=[dict(r) for r in c.execute("SELECT a.file_sha256,a.instrument_family,a.feature_json FROM external_test_annotations a JOIN external_test_reviews r ON r.annotation_id=a.id WHERE r.status='accepted' ORDER BY a.id").fetchall()]
+   counts={row['status']:row['n'] for row in c.execute("SELECT COALESCE(r.status,'pending') AS status,COUNT(*) AS n FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id GROUP BY COALESCE(r.status,'pending')").fetchall()}
  try:
   result=evaluate_external_dataset(training,external)
   result['annotation_policy']={'training':'accepted training annotations only','external_test':'accepted external annotations only; separate table and fixed holdout','external_review_status_counts':{k:int(counts.get(k,0)) for k in ('accepted','pending','rejected')}}
@@ -1642,8 +2418,13 @@ def external_test_evaluation():
   training_hashes=sorted({row['file_sha256'] for row in training})
   external_hashes=sorted({row['file_sha256'] for row in external})
   with conn() as c:
-   prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs').fetchone()['n']
-   cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json) VALUES(?,?,?,?)',
+   if owner:
+    prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs WHERE owner_user_id=?',(owner,)).fetchone()['n']
+    cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json,owner_user_id) VALUES(?,?,?,?,?)',
+     (run_time,json.dumps(training_hashes),json.dumps(external_hashes),json.dumps(result,ensure_ascii=False),owner))
+   else:
+    prior_runs=c.execute('SELECT COUNT(*) AS n FROM external_test_runs').fetchone()['n']
+    cur=c.execute('INSERT INTO external_test_runs(created_at,training_source_hashes_json,external_source_hashes_json,result_json) VALUES(?,?,?,?)',
      (run_time,json.dumps(training_hashes),json.dumps(external_hashes),json.dumps(result,ensure_ascii=False)))
    result['run_id']=cur.lastrowid
    result['run_created_at']=run_time
@@ -1654,21 +2435,34 @@ def external_test_evaluation():
   raise HTTPException(409,detail=str(exc))
 
 @app.get('/api/dataset/external-test-runs')
-def list_external_test_runs():
+def list_external_test_runs(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs ORDER BY id DESC').fetchall()
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_runs')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs WHERE owner_user_id=? ORDER BY id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute('SELECT id,created_at,training_source_hashes_json,external_source_hashes_json,result_json FROM external_test_runs ORDER BY id DESC').fetchall()
  output=[]
  for row in rows:
   result=json.loads(row['result_json'])
-  output.append({'run_id':row['id'],'created_at':row['created_at'],
-    'training_source_recordings':len(json.loads(row['training_source_hashes_json'])),
-    'external_source_recordings':len(json.loads(row['external_source_hashes_json'])),
-    'model_metrics':{name:{'accuracy':model['accuracy'],'macro_f1':model['macro_f1']} for name,model in result.get('models',{}).items()}})
+  output.append({'run_id':row['id'],'created_at':row['created_at'],'training_source_recordings':len(json.loads(row['training_source_hashes_json'])),'external_source_recordings':len(json.loads(row['external_source_hashes_json'])),'model_metrics':{name:{'accuracy':model['accuracy'],'macro_f1':model['macro_f1']} for name,model in result.get('models',{}).items()}})
  return output
 
 @app.get('/api/dataset/timbre-annotations.csv')
-def export_timbre_annotations_csv():
- with conn() as c: rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id''').fetchall()
+def export_timbre_annotations_csv(request:Request=None):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try:
+    require_owner_column(c,'timbre_dataset_annotations'); require_owner_column(c,'timbre_annotation_reviews')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id AND r.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id''',(owner,owner)).fetchall()
+  else:
+   rows=c.execute('''SELECT a.*,COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note FROM timbre_dataset_annotations a LEFT JOIN timbre_annotation_reviews r ON r.annotation_id=a.id ORDER BY a.id''').fetchall()
  if not rows: raise HTTPException(404,'No manually annotated timbre segments are available yet')
  buf=io.StringIO(newline=''); writer=csv.writer(buf)
  writer.writerow(['annotation_id','created_at_utc','file_name','file_sha256','start_s','end_s','instrument_family','instrument_label','annotator','annotation_source','notes','review_status','reviewer','review_note','feature_name','feature_value'])
@@ -1699,7 +2493,7 @@ def source_separation_status():
  }
 
 @app.post('/api/source-separation/jobs')
-async def create_source_separation_job(file: UploadFile = File(...), model_name: str = Form('htdemucs')):
+async def create_source_separation_job(file: UploadFile = File(...), model_name: str = Form('htdemucs'), request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED:
   raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
@@ -1714,36 +2508,45 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
  job_root.mkdir(parents=True,exist_ok=True)
  source_path=job_root/('source'+suffix)
  try:
-  size=0
-  with source_path.open('wb') as target:
-   while True:
-    chunk=await file.read(1024*1024)
-    if not chunk: break
-    size+=len(chunk)
-    if size>250*1024*1024:
-     raise HTTPException(413,'Source audio exceeds the 250 MB limit.')
-    target.write(chunk)
-  if size==0: raise HTTPException(400,'Uploaded audio is empty.')
-  digest=hashlib.sha256(source_path.read_bytes()).hexdigest()
+  size,digest=await _write_upload_limited(file,source_path)
   try:
-   result=separate_audio(source_path,job_root/'separated',model_name,timeout_s=1800)
+   try:
+    await asyncio.wait_for(SOURCE_SEPARATION_SEMAPHORE.acquire(),timeout=0.25)
+   except asyncio.TimeoutError:
+    raise HTTPException(503,'Source separation is busy. Please retry when the current job finishes.')
+   try:
+    result=await asyncio.to_thread(separate_audio,source_path,job_root/'separated',model_name,timeout_s=1800)
+   finally:
+    SOURCE_SEPARATION_SEMAPHORE.release()
    stem_records={}
    for name,path in result['stems'].items():
     rel=path.relative_to(DATA_DIR).as_posix()
     stem_records[name]={'relative_path':rel,'size_bytes':path.stat().st_size,
-                        'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
+                        'sha256':_sha256_file(path)}
    log='\\n'.join(x for x in (result.get('stdout_tail'),result.get('stderr_tail')) if x)
    note='Estimated source separation. Review each stem for bleed and artifacts before treating it as an annotation source.'
+   owner=_request_owner(request)
    with conn() as c:
-    c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    if owner:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'completed',str(job_root/'separated'),json.dumps(stem_records),log,note,owner))
+    else:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
       (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'completed',str(job_root/'separated'),json.dumps(stem_records),log,note))
    return {'job_id':job_id,'status':'completed','source_file_name':file.filename or 'audio',
            'source_sha256':digest,'model_name':model_name,'stems':{
              name:{**meta,'download_url':f'/api/source-separation/jobs/{job_id}/stems/{name}'}
              for name,meta in stem_records.items()},'separation_note':note}
+  except HTTPException:
+   raise
   except Exception as exc:
+   owner=_request_owner(request)
    with conn() as c:
-    c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    if owner:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'failed',str(job_root/'separated'),'{}',str(exc)[-3000:],'No stems were created.',owner))
+    else:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
       (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'failed',str(job_root/'separated'),'{}',str(exc)[-3000:],'No stems were created.'))
    raise HTTPException(422,detail=f'Source separation failed: {exc}')
  except HTTPException:
@@ -1754,21 +2557,25 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
   raise HTTPException(422,detail=f'Could not store source audio: {exc}')
 
 @app.get('/api/source-separation/jobs')
-def list_source_separation_jobs():
+def list_source_separation_jobs(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs ORDER BY created_at DESC').fetchall()
+  if owner: rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs WHERE owner_user_id=? ORDER BY created_at DESC',(owner,)).fetchall()
+  else: rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs ORDER BY created_at DESC').fetchall()
  return [{'job_id':r['id'],'created_at':r['created_at'],'source_file_name':r['source_file_name'],
           'source_sha256':r['source_sha256'],'model_name':r['model_name'],'status':r['status'],
           'stems':{name:{**meta,'download_url':f"/api/source-separation/jobs/{r['id']}/stems/{name}"} for name,meta in json.loads(r['stems_json']).items()},
           'separation_note':r['separation_note']} for r in rows]
 
 @app.get('/api/source-separation/jobs/{job_id}/stems/{stem_name}')
-def download_source_separation_stem(job_id: str, stem_name: str):
+def download_source_separation_stem(job_id: str, stem_name: str, request:Request=None):
  from fastapi.responses import FileResponse
  if stem_name not in {'vocals','drums','bass','other','guitar','piano'}:
   raise HTTPException(404,'Unknown stem name')
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=?',(job_id,'completed')).fetchone()
+  if owner: row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=? AND owner_user_id=?',(job_id,'completed',owner)).fetchone()
+  else: row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=?',(job_id,'completed')).fetchone()
  if not row: raise HTTPException(404,'Completed separation job not found')
  meta=json.loads(row['stems_json']).get(stem_name)
  if not meta: raise HTTPException(404,'This stem is not available for the selected model.')
@@ -1782,9 +2589,11 @@ def download_source_separation_stem(job_id: str, stem_name: str):
 
 # V0.9.5 · stem-aware measurements and stem-specific exploratory descriptors.
 @app.post('/api/source-separation/jobs/{job_id}/analyze')
-def analyze_separated_stems(job_id: str):
+def analyze_separated_stems(job_id: str,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=?",(job_id,)).fetchone()
+  if owner: job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=? AND owner_user_id=?",(job_id,owner)).fetchone()
+  else: job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=?",(job_id,)).fetchone()
  if not job: raise HTTPException(404,'Source-separation job not found')
  if job['status']!='completed': raise HTTPException(409,'Only completed separation jobs can be analyzed')
  stem_meta=json.loads(job['stems_json'])
@@ -1796,7 +2605,7 @@ def analyze_separated_stems(job_id: str):
   base=(DATA_DIR/'source_separation'/'jobs'/job_id).resolve()
   if base not in path.parents or not path.is_file():
    raise HTTPException(404,f'Stem file missing or outside the job directory: {stem_name}')
-  digest=hashlib.sha256(path.read_bytes()).hexdigest()
+  digest=_sha256_file(path)
   if digest != meta.get('sha256'):
    raise HTTPException(409,f'Stem integrity check failed for {stem_name}')
   try:
@@ -1838,7 +2647,11 @@ def analyze_separated_stems(job_id: str):
     'interpretation_note':'Measurements describe a model-separated estimated stem, not a verified isolated source. Stem bleed and separation artifacts can affect all measurements.'
    }
    with conn() as c:
-    c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json) VALUES(?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json',
+    if owner:
+     c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json,owner_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json,owner_user_id=excluded.owner_user_id',
+      (job_id,stem_name,digest,_utc_now(),json.dumps(result,ensure_ascii=False),owner))
+    else:
+     c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json) VALUES(?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json',
       (job_id,stem_name,digest,_utc_now(),json.dumps(result,ensure_ascii=False)))
    results.append({'stem_name':stem_name,'status':'analyzed','stem_sha256':digest,'duration_seconds':measured.get('duration_seconds'),
                    'integrated_lufs':measured.get('integrated_lufs_ebu_r128'),
@@ -1856,23 +2669,35 @@ def analyze_separated_stems(job_id: str):
          'method_note':'Each stem is measured independently. Vocals receive optional pYIN melody analysis; drums receive rhythm-grid analysis; bass/other/guitar/piano receive timbre descriptors. Results remain attached to the source-separation job.'}
 
 @app.get('/api/source-separation/jobs/{job_id}/analyses')
-def list_separated_stem_analyses(job_id: str):
+def list_separated_stem_analyses(job_id: str,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=?',(job_id,)).fetchone()
+  if owner:
+   exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=? AND owner_user_id=?',(job_id,owner)).fetchone()
+   rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? AND owner_user_id=? ORDER BY stem_name',(job_id,owner)).fetchall()
+  else:
+   exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=?',(job_id,)).fetchone()
+   rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? ORDER BY stem_name',(job_id,)).fetchall()
   if not exists: raise HTTPException(404,'Source-separation job not found')
-  rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? ORDER BY stem_name',(job_id,)).fetchall()
  return [{'analysis_id':r['id'],'stem_name':r['stem_name'],'stem_sha256':r['stem_sha256'],'analyzed_at':r['analyzed_at'],'result':json.loads(r['result_json'])} for r in rows]
 
 @app.get('/api/source-separation/compare')
-def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
+def compare_separated_stems(job_a: str, job_b: str, stem_name: str,request:Request=None):
  """Compare two already-saved analyses of the same estimated stem type."""
  allowed_stems={'vocals','drums','bass','other','guitar','piano'}
  if stem_name not in allowed_stems:
   raise HTTPException(400,'Unsupported stem name')
  if job_a == job_b:
   raise HTTPException(400,'Choose two different separation jobs')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
+  if owner:
+   rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
+      j.source_file_name,j.model_name,j.source_sha256
+      FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id AND j.owner_user_id=?
+      WHERE a.job_id IN (?,?) AND a.stem_name=? AND a.owner_user_id=?""",(owner,job_a,job_b,stem_name,owner)).fetchall()
+  else:
+   rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
       j.source_file_name,j.model_name,j.source_sha256
       FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id
       WHERE a.job_id IN (?,?) AND a.stem_name=?""",(job_a,job_b,stem_name)).fetchall()
@@ -1882,8 +2707,8 @@ def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
  def numeric_metrics(row):
   payload=json.loads(row['result_json']); analysis=payload.get('analysis',{}); special=payload.get('specialized_summary',{})
   metrics={}
-  keys=['duration_seconds','sample_peak_dbfs','true_peak_dbfs_4x','rms_dbfs','crest_factor_db',
-        'integrated_lufs_ebu_r128','lra_approx_lu','spectral_centroid_hz_mean',
+  keys=['duration_seconds','sample_peak_dbfs','true_peak_dbtp_16x','true_peak_dbfs_4x','rms_dbfs','crest_factor_db',
+        'integrated_lufs_ebu_r128','lra_ebu_tech3342_lu','lra_approx_lu','spectral_centroid_hz_mean',
         'spectral_bandwidth_hz_mean','spectral_rolloff_85_hz_mean','spectral_flatness_mean','estimated_tempo_bpm']
   for key in keys:
    value=analysis.get(key)
@@ -1910,8 +2735,8 @@ def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
          'method_note':'Descriptive comparison of saved model-separated estimates. Differences may reflect source content, duration, model/version, stem bleed and separation artifacts; they are not causal or quality scores. Compare like-for-like stems and review audio by listening.'}
 
 @app.get('/api/source-separation/comparison.csv')
-def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str):
- result=compare_separated_stems(job_a,job_b,stem_name)
+def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str,request:Request=None):
+ result=compare_separated_stems(job_a,job_b,stem_name,request)
  buf=io.StringIO(newline=''); writer=csv.writer(buf)
  writer.writerow(['stem_name','metric','job_a_file','job_a_model','job_a_value','job_b_file','job_b_model','job_b_value','difference_b_minus_a'])
  for item in result['metrics']:
@@ -1920,9 +2745,11 @@ def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str):
  return Response(content='\ufeff'+buf.getvalue(),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':f'attachment; filename=TNMAA_{stem_name}_Comparison.csv'})
 
 @app.get('/api/source-separation/stem-analyses.csv')
-def export_separated_stem_analyses_csv():
+def export_separated_stem_analyses_csv(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id ORDER BY a.id').fetchall()
+  if owner: rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id AND j.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id',(owner,owner)).fetchall()
+  else: rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id ORDER BY a.id').fetchall()
  if not rows: raise HTTPException(404,'No separated-stem analyses are available yet')
  buf=io.StringIO(newline='');writer=csv.writer(buf)
  writer.writerow(['job_id','source_file_name','model_name','stem_name','stem_sha256','analyzed_at','metric','value'])
