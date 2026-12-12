@@ -5,6 +5,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 from core.config import DATABASE_PATH
 from backend.job_claims import ensure_lease_columns
+from backend.ownership import require_owner_column, OwnershipSchemaUnavailable
 def now(): return datetime.now(timezone.utc).isoformat()
 def digest(path):
     h=hashlib.sha256()
@@ -25,11 +26,19 @@ def atomic_json(path,value):
         if os.path.exists(tmp): os.unlink(tmp)
 def finalize(job_id,file_name,result,token):
     with db() as c:
-        row=c.execute("SELECT status,result_analysis_id,fencing_token FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
+        row=c.execute("SELECT * FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
         if not row: raise RuntimeError("Unknown analysis job")
         if row["status"]=="completed" and row["result_analysis_id"] is not None: return row["result_analysis_id"]
         if int(row["fencing_token"] or 0)!=int(token): raise RuntimeError("Worker lost job ownership")
-        cur=c.execute("INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)",(now(),file_name,json.dumps(result,ensure_ascii=False)))
+        owner_user_id = row["owner_user_id"] if "owner_user_id" in row.keys() else None
+        if owner_user_id:
+            try:
+                require_owner_column(c, "analyses")
+            except OwnershipSchemaUnavailable as exc:
+                raise RuntimeError("Analysis ownership schema unavailable; refusing to save an unowned result") from exc
+            cur=c.execute("INSERT INTO analyses(created_at,file_name,result_json,owner_user_id) VALUES(?,?,?,?)",(now(),file_name,json.dumps(result,ensure_ascii=False),owner_user_id))
+        else:
+            cur=c.execute("INSERT INTO analyses(created_at,file_name,result_json) VALUES(?,?,?)",(now(),file_name,json.dumps(result,ensure_ascii=False)))
         aid=cur.lastrowid
         changed=c.execute("UPDATE analysis_jobs SET status='completed',result_analysis_id=?,last_error='',updated_at=? WHERE id=? AND status='running' AND fencing_token=?",(aid,now(),job_id,int(token)))
         if changed.rowcount!=1:
@@ -47,9 +56,15 @@ def run(job_id,token):
         saved=json.loads(checkpoint.read_text(encoding="utf-8"))
         stages=saved.get("stages",{}) if saved.get("source_sha256")==job["source_sha256"] and saved.get("options_sha256")==options_hash else {}
     except Exception: stages={}
+    owner_user_id = job["owner_user_id"] if "owner_user_id" in job.keys() else None
     def assert_owner():
-        with db() as c: row=c.execute("SELECT status,fencing_token FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
-        if not row or row["status"]!="running" or int(row["fencing_token"] or 0)!=int(token): raise RuntimeError("Worker lost ownership; refusing checkpoint")
+        with db() as c:
+            row=c.execute("SELECT * FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
+            current_owner = row["owner_user_id"] if row is not None and "owner_user_id" in row.keys() else None
+        if not row or row["status"]!="running" or int(row["fencing_token"] or 0)!=int(token):
+            raise RuntimeError("Worker lost ownership; refusing checkpoint")
+        if current_owner != owner_user_id:
+            raise RuntimeError("Analysis job owner changed; refusing checkpoint")
     from backend.memory_guard import analysis_stage
     if "core" not in stages:
         from backend.analyzer import analyze_audio
