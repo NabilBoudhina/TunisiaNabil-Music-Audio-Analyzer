@@ -38,8 +38,9 @@ def upgrade(connection: sqlite3.Connection) -> dict:
     """Apply the additive identity foundation once, leaving legacy ownership NULL.
 
     The caller owns the connection and must ensure it is not concurrently used.
-    The function uses a savepoint so it composes with sqlite3 connections that
-    may already be in a transaction. It does not commit the caller's transaction.
+    A savepoint makes the operation atomic. If the caller already has an outer
+    transaction, the savepoint remains inside it; otherwise releasing the
+    outermost savepoint commits according to SQLite transaction semantics.
     """
     if not isinstance(connection, sqlite3.Connection):
         raise TypeError("upgrade requires a sqlite3.Connection")
