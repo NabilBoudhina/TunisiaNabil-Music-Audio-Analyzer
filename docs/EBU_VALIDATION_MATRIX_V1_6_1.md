@@ -15,7 +15,7 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 | Standard | Test cases | Current evidence | Status |
 |---|---:|---|---|
 | Tech 3342 | Synthetic LRA cases 1–4 | Four generated 48 kHz stereo tone sequences; expected 10, 5, 20 and 15 LU; ±1 LU assertions | Automated tests present |
-| Tech 3342 | NLR and WLR programme cases 5–6 | Authentic programme excerpts are not currently present in the repository/test environment | Blocked: fixtures required |
+| Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
 | Tech 3341 | True Peak cases 20–23 | Special 4×-sample-rate construction, anti-alias filtering and four distinct downsampling offsets are not implemented as official fixtures | Not implemented / not validated |
 | Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive (70 audio files; 87.4 MB) has not been imported into this repository | Blocked: official archive required |
@@ -37,7 +37,7 @@ The latest recorded CI run for commit `160366846bac4ffc2e9c4238dc48ae59a060526e`
 - Record archive provenance, extracted filenames, SHA-256 hashes, sample rates and channel layouts.
 - Map official Tech 3341/3342 fixtures to their expected measurements and tolerances using the accompanying EBU documentation.
 - Implement and independently verify cases 20–23, preserving all four 4×-rate sample offsets and the specified phase continuity and anti-alias filtering.
-- Add NLR/WLR programme tests and publish per-case measured value, expected value, signed error, tolerance, PASS/FAIL or NOT RUN.
+- Supply official NLR/WLR WAVs to `scripts/validate_ebu_lra_programmes.py` and publish per-case measured value, expected value, signed error, tolerance, PASS/FAIL or NOT RUN.
 - Run the same original research corpus through TNMAA and an independent reference tool with native sample rates and source hashes preserved.
 - Re-run the full CI suite after each code change.
 
