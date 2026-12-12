@@ -67,6 +67,15 @@ def test_owner_can_fetch_own_record(db):
     assert row[0] == 1
 
 
+def test_legacy_null_owner_record_is_never_visible_to_authenticated_owner(db):
+    db.execute(
+        "INSERT INTO analyses(id, created_at, file_name, result_json, owner_user_id) "
+        "VALUES(3,'t','legacy.mp3','{}',NULL)"
+    )
+    assert fetch_owned_record(db, "analyses", 3, "u1") is None
+    assert fetch_owned_record(db, "analyses", 3, "u2") is None
+
+
 def test_foreign_owner_and_missing_record_are_indistinguishable(db):
     assert fetch_owned_record(db, "analyses", 2, "u1") is None
     assert fetch_owned_record(db, "analyses", 999, "u1") is None
