@@ -23,7 +23,7 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 
 ## 3. What the current CI result proves
 
-The last fully verified CI result is for commit `75df3aa349f409d8663bb334c913bd3809225f4d`: GitHub Actions test run #49003098136 completed with **258 passed, 0 failed, 6 warnings** in 30.97 seconds. Source-package workflow #49003098224 also succeeded on that commit. Two subsequent commits add the Tech 3341 authentic-programme Integrated Loudness runner and its tests; their CI status must be checked before treating those additions as verified. The earlier CI result does not cover these newer files.
+For development-branch commit `b100db4c79de96b235d5fafe6f793fdadc22b9d2`, GitHub Actions TNMAA tests run **#393** completed successfully, including the full regression-suite step; the workflow conclusion is **success**. The TNMAA v1.6.1 source-package workflow **#157** also completed with **success** on the same commit. These results verify automated tests and package creation for this commit; they do not validate measurements against official EBU programme audio or certify standards compliance.
 
 ## 4. Known implementation qualifications
 
