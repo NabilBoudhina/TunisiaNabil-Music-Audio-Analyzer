@@ -46,8 +46,12 @@ def validate_case(case_number: int, path: str | None) -> dict:
                 "reason": "Fixture file does not exist"}
     try:
         audio, sample_rate = sf.read(audio_path, dtype="float64", always_2d=True)
-        if audio.shape[1] == 0 or not np.all(np.isfinite(audio)):
+        if audio.shape[0] == 0 or not np.all(np.isfinite(audio)):
             raise ValueError("Audio is empty or contains non-finite samples")
+        if int(sample_rate) != 48000:
+            raise ValueError(f"EBU official minimum-requirement fixtures are expected at 48000 Hz; got {sample_rate} Hz")
+        if audio.shape[1] != 2:
+            raise ValueError(f"EBU Tech 3341 true-peak fixtures must be stereo; got {audio.shape[1]} channels")
         measured = true_peak_dbtp(audio.T)
         difference = measured - EXPECTED_DBTP
         passed = LOWER_TOLERANCE_DB <= difference <= UPPER_TOLERANCE_DB
