@@ -52,6 +52,8 @@ def validate_case(case_number: int, path: str | None) -> dict:
         audio, sample_rate = sf.read(audio_path, dtype="float64", always_2d=True)
         if audio.shape[0] == 0 or audio.shape[1] != 2:
             raise ValueError("EBU Tech 3342 cases 5 and 6 require a stereo fixture")
+        if int(sample_rate) != 48000:
+            raise ValueError(f"Official EBU programme fixtures are expected at 48000 Hz; got {sample_rate} Hz")
         if not np.all(np.isfinite(audio)):
             raise ValueError("Audio contains non-finite samples")
         measured = loudness_range_ebu(audio.T, int(sample_rate))
