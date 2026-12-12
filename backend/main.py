@@ -46,6 +46,8 @@ app.add_middleware(
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 MAX_AUDIO_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
+# Keep heavyweight Demucs work off the ASGI event loop and serialize it on small instances.
+SOURCE_SEPARATION_SEMAPHORE = asyncio.Semaphore(1)
 
 
 def _uploaded_size(upload: UploadFile) -> int:
@@ -2480,7 +2482,14 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
  try:
   size,digest=await _write_upload_limited(file,source_path)
   try:
-   result=separate_audio(source_path,job_root/'separated',model_name,timeout_s=1800)
+   try:
+    await asyncio.wait_for(SOURCE_SEPARATION_SEMAPHORE.acquire(),timeout=0.25)
+   except asyncio.TimeoutError:
+    raise HTTPException(503,'Source separation is busy. Please retry when the current job finishes.')
+   try:
+    result=await asyncio.to_thread(separate_audio,source_path,job_root/'separated',model_name,timeout_s=1800)
+   finally:
+    SOURCE_SEPARATION_SEMAPHORE.release()
    stem_records={}
    for name,path in result['stems'].items():
     rel=path.relative_to(DATA_DIR).as_posix()
