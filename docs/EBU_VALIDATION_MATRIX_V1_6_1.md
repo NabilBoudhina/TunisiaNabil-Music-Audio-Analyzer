@@ -17,7 +17,7 @@ The EBU minimum-requirements signals are conformance checks with defined toleran
 | Tech 3342 | Synthetic LRA cases 1–4 | Four generated 48 kHz stereo tone sequences; expected 10, 5, 20 and 15 LU; ±1 LU assertions | Automated tests present |
 | Tech 3342 | NLR and WLR programme cases 5–6 | Fixture-driven runner and regression tests added; authentic EBU audio still not supplied/executed | Harness ready; measurements NOT RUN |
 | Tech 3341 | True Peak cases 15–19 | Five generated sine cases; expected −6, −6, −6, −6 and +3 dBTP; asymmetric +0.2/−0.4 dB acceptance interval | Automated tests present; synthetic generation/fade details require review against official signals |
-| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. It does not generate the prescribed 4×-rate signal (fs/6 sine with one embedded fs/4 period), perform the specified anti-alias filtering, or verify offsets 0–3 at 4×fs | Harness only; standards test procedure NOT IMPLEMENTED / NOT VALIDATED |
+| Tech 3341 | True Peak cases 20–23 | A file-input harness checks stereo/48 kHz WAV metadata, measures supplied files, and rejects duplicate content across the four case slots. EBU states that the minimum-requirements test signals are available as downloadable 48 kHz files; TNMAA has not obtained or measured these official fixtures | Harness only; standards test procedure NOT IMPLEMENTED / NOT VALIDATED |
 | Tech 3341/3342 | Official EBU Loudness Test Set v5.0 | Archive (70 audio files; 87.4 MB) has not been imported into this repository | Blocked: official archive required |
 
 ## 3. What the current CI result proves
@@ -36,7 +36,7 @@ The CI run for commit `03aa04329a0a8bb2d9a3c31e33e2c4915b420404` completed with 
 - Obtain and unpack the official EBU Loudness Test Set v5.0 under a locally ignored test-data directory; do not commit the 87.4 MB archive or redistribute it.
 - Record archive provenance, extracted filenames, SHA-256 hashes, sample rates and channel layouts.
 - Map official Tech 3341/3342 fixtures to their expected measurements and tolerances using the accompanying EBU documentation.
-- Implement the documented 4×fs construction for cases 20–23: a 0.50 FFS fs/6 sine containing one phase-continuous period of a 1.00 FFS fs/4 sine, followed by a documented low-pass anti-alias filter and offsets 0, 1, 2, and 3 at the 4×fs rate. Validate the resulting signals against official EBU fixture files or an independently verified reference before claiming conformance.
+- Obtain the official EBU minimum-requirements test-signal files (Tech 3341 states these are available as downloadable 48 kHz signals), identify the four case 20–23 files, and run the existing validator against them. Preserve original bytes and record file names, SHA-256, sample rate, channel count, duration, measured dBTP, signed error and tolerance. Do not substitute locally synthesized candidates for the official fixtures. If the official files cannot be obtained, keep all four cases NOT RUN.
 - Supply official NLR/WLR WAVs to `scripts/validate_ebu_lra_programmes.py` and publish per-case measured value, expected value, signed error, tolerance, PASS/FAIL or NOT RUN.
 - Run the same original research corpus through TNMAA and an independent reference tool with native sample rates and source hashes preserved.
 - Re-run the full CI suite after each code change.
