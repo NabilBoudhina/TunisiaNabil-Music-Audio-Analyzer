@@ -1168,12 +1168,24 @@ def import_youtube_csv(request:Request,file:UploadFile=File(...)):
             'note':'Imported values are researcher-provided YouTube Studio exports; cumulative snapshots must not be summed.'}
 
 @app.get('/api/youtube/videos')
-def list_youtube_videos():
+def list_youtube_videos(request:Request):
+    owner=_request_owner(request)
     with conn() as c:
-        rows=c.execute("""SELECT v.*,bt.year,bt.title AS benchmark_title,bt.role,
+        query='''SELECT v.*,bt.year,bt.title AS benchmark_title,bt.role,
           (SELECT COUNT(*) FROM youtube_metric_snapshots s WHERE s.video_id=v.video_id) AS snapshot_count,
           (SELECT MAX(snapshot_date) FROM youtube_metric_snapshots s WHERE s.video_id=v.video_id) AS latest_snapshot
-          FROM youtube_videos v LEFT JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id ORDER BY v.id""").fetchall()
+          FROM youtube_videos v LEFT JOIN benchmark_tracks bt ON bt.id=v.benchmark_track_id'''
+        args=()
+        if owner:
+            from .ownership import require_owner_column, OwnershipSchemaUnavailable
+            try:
+                require_owner_column(c,'youtube_videos')
+                require_owner_column(c,'youtube_metric_snapshots')
+            except OwnershipSchemaUnavailable as exc:
+                raise HTTPException(503,'Account ownership schema is not ready.') from exc
+            query+=' WHERE v.owner_user_id=?'; args=(owner,)
+        query+=' ORDER BY v.id'
+        rows=c.execute(query,args).fetchall()
     return [dict(x) for x in rows]
 
 @app.get('/api/youtube/benchmarks/{set_id}/report')
