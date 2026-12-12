@@ -180,3 +180,86 @@ button{background:var(--accent);border:0;border-radius:10px;padding:13px 20px;co
     animation:none!important;
   }
 }
+
+
+/* Subtle pointer feedback across TNMAA interactive fields and cards */
+@media (hover:hover) and (pointer:fine){
+  .plan-card,
+  .research-card,
+  .module-grid article,
+  .metric,
+  .score-tile,
+  .comparison-card,
+  .fingerprint-card,
+  .rank-domain,
+  .youtube-tools,
+  .youtube-ads-tools,
+  .youtube-retention-tools,
+  .audio-youtube-import,
+  .rhythm-lab,
+  .instrument-ml-box,
+  .timbre-dataset-panel .history-row,
+  .history-row,
+  .dropzone{
+    transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease,background-color .22s ease;
+  }
+  .plan-card:hover,
+  .research-card:hover,
+  .module-grid article:hover,
+  .metric:hover,
+  .score-tile:hover,
+  .comparison-card:hover,
+  .fingerprint-card:hover,
+  .rank-domain:hover,
+  .youtube-tools:hover,
+  .youtube-ads-tools:hover,
+  .youtube-retention-tools:hover,
+  .audio-youtube-import:hover,
+  .rhythm-lab:hover,
+  .instrument-ml-box:hover,
+  .timbre-dataset-panel .history-row:hover,
+  .history-row:hover,
+  .dropzone:hover{
+    transform:translateY(-3px);
+    border-color:rgba(104,213,232,.7);
+    box-shadow:0 9px 24px rgba(0,0,0,.18),0 0 0 1px rgba(104,213,232,.08);
+  }
+  button:not(:disabled){
+    transition:transform .18s ease,filter .18s ease,box-shadow .18s ease;
+  }
+  button:not(:disabled):hover{
+    transform:translateY(-2px);
+    filter:brightness(1.07);
+    box-shadow:0 6px 18px rgba(104,213,232,.16);
+  }
+  a.export:hover{filter:brightness(1.2);text-decoration-thickness:2px}
+}
+input:not([type="file"]),select,textarea{
+  transition:border-color .18s ease,box-shadow .18s ease,background-color .18s ease;
+}
+input:not([type="file"]):hover,select:hover,textarea:hover{
+  border-color:rgba(104,213,232,.58);
+}
+input:not([type="file"]):focus-visible,select:focus-visible,textarea:focus-visible,
+button:focus-visible,a:focus-visible,.dropzone:focus-within{
+  outline:2px solid rgba(104,213,232,.75);
+  outline-offset:2px;
+  border-color:var(--accent);
+  box-shadow:0 0 0 4px rgba(104,213,232,.10);
+}
+@media(prefers-reduced-motion:reduce){
+  .plan-card,.research-card,.module-grid article,.metric,.score-tile,
+  .comparison-card,.fingerprint-card,.rank-domain,.youtube-tools,
+  .youtube-ads-tools,.youtube-retention-tools,.audio-youtube-import,
+  .rhythm-lab,.instrument-ml-box,.history-row,.dropzone,button{
+    transition:none!important;
+  }
+  .plan-card:hover,.research-card:hover,.module-grid article:hover,
+  .metric:hover,.score-tile:hover,.comparison-card:hover,
+  .fingerprint-card:hover,.rank-domain:hover,.youtube-tools:hover,
+  .youtube-ads-tools:hover,.youtube-retention-tools:hover,
+  .audio-youtube-import:hover,.rhythm-lab:hover,.instrument-ml-box:hover,
+  .history-row:hover,.dropzone:hover,button:not(:disabled):hover{
+    transform:none!important;
+  }
+}
