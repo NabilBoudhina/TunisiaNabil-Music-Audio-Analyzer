@@ -664,23 +664,42 @@ def delete_project(project_id:int,request:Request):
  return {'deleted':True,'project_id':project_id,'note':'Project links and sessions were deleted; source analyses were preserved.'}
 
 @app.post('/api/projects/{project_id}/analyses')
-def add_project_analyses(project_id:int,payload:dict):
+def add_project_analyses(project_id:int,payload:dict,request:Request):
  ids=payload.get('analysis_ids',[])
  if not isinstance(ids,list) or not ids or len(ids)>500 or any(not isinstance(x,int) or x<=0 for x in ids): raise HTTPException(400,'analysis_ids must be a non-empty list of positive integer IDs')
+ owner=_request_owner(request)
  with conn() as c:
-  if not c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone(): raise HTTPException(404,'Project not found')
-  ids=sorted(set(ids)); marks=','.join('?' for _ in ids); found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+  if owner:
+   project=c.execute('SELECT 1 FROM projects WHERE id=? AND owner_user_id=?',(project_id,owner)).fetchone()
+   ids=sorted(set(ids)); marks=','.join('?' for _ in ids)
+   found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks}) AND owner_user_id=?',(*ids,owner)).fetchall()}
+  else:
+   project=c.execute('SELECT 1 FROM projects WHERE id=?',(project_id,)).fetchone()
+   ids=sorted(set(ids)); marks=','.join('?' for _ in ids)
+   found={r['id'] for r in c.execute(f'SELECT id FROM analyses WHERE id IN ({marks})',ids).fetchall()}
+  if not project: raise HTTPException(404,'Project not found')
   missing=sorted(set(ids)-found)
   if missing: raise HTTPException(404,detail={'message':'Analysis IDs not found','missing_ids':missing})
-  now=_utc_now(); c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids]); c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
+  now=_utc_now()
+  if owner:
+   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at,owner_user_id) VALUES(?,?,?,?)',[(project_id,x,now,owner) for x in ids])
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(now,project_id,owner))
+  else:
+   c.executemany('INSERT OR IGNORE INTO project_analyses(project_id,analysis_id,added_at) VALUES(?,?,?)',[(project_id,x,now) for x in ids])
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(now,project_id))
  return {'project_id':project_id,'added_analysis_ids':ids}
 
 @app.delete('/api/projects/{project_id}/analyses/{analysis_id}')
-def remove_project_analysis(project_id:int,analysis_id:int):
+def remove_project_analysis(project_id:int,analysis_id:int,request:Request):
+ owner=_request_owner(request)
  with conn() as c:
-  cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=?',(project_id,analysis_id))
+  if owner:
+   cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=? AND owner_user_id=?',(project_id,analysis_id,owner))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=? AND owner_user_id=?',(_utc_now(),project_id,owner))
+  else:
+   cur=c.execute('DELETE FROM project_analyses WHERE project_id=? AND analysis_id=?',(project_id,analysis_id))
+   c.execute('UPDATE projects SET updated_at=? WHERE id=?',(_utc_now(),project_id))
   if not cur.rowcount: raise HTTPException(404,'Project-analysis link not found')
-  c.execute('UPDATE projects SET updated_at=? WHERE id=?',(_utc_now(),project_id))
  return {'removed':True,'project_id':project_id,'analysis_id':analysis_id,'note':'The source analysis remains in the analysis library.'}
 
 @app.get('/api/sessions')
