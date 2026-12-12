@@ -1938,7 +1938,7 @@ def source_separation_status():
  }
 
 @app.post('/api/source-separation/jobs')
-async def create_source_separation_job(file: UploadFile = File(...), model_name: str = Form('htdemucs')):
+async def create_source_separation_job(file: UploadFile = File(...), model_name: str = Form('htdemucs'), request:Request=None):
  suffix=Path(file.filename or '').suffix.lower()
  if suffix not in ALLOWED:
   raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
@@ -1973,16 +1973,26 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
                         'sha256':hashlib.sha256(path.read_bytes()).hexdigest()}
    log='\\n'.join(x for x in (result.get('stdout_tail'),result.get('stderr_tail')) if x)
    note='Estimated source separation. Review each stem for bleed and artifacts before treating it as an annotation source.'
+   owner=_request_owner(request)
    with conn() as c:
-    c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    if owner:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'completed',str(job_root/'separated'),json.dumps(stem_records),log,note,owner))
+    else:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
       (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'completed',str(job_root/'separated'),json.dumps(stem_records),log,note))
    return {'job_id':job_id,'status':'completed','source_file_name':file.filename or 'audio',
            'source_sha256':digest,'model_name':model_name,'stems':{
              name:{**meta,'download_url':f'/api/source-separation/jobs/{job_id}/stems/{name}'}
              for name,meta in stem_records.items()},'separation_note':note}
   except Exception as exc:
+   owner=_request_owner(request)
    with conn() as c:
-    c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
+    if owner:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note,owner_user_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'failed',str(job_root/'separated'),'{}',str(exc)[-3000:],'No stems were created.',owner))
+    else:
+     c.execute('INSERT INTO source_separation_jobs(id,created_at,source_file_name,source_sha256,model_name,status,output_dir,stems_json,log_text,separation_note) VALUES(?,?,?,?,?,?,?,?,?,?)',
       (job_id,_utc_now(),file.filename or 'audio',digest,model_name,'failed',str(job_root/'separated'),'{}',str(exc)[-3000:],'No stems were created.'))
    raise HTTPException(422,detail=f'Source separation failed: {exc}')
  except HTTPException:
@@ -1993,21 +2003,25 @@ async def create_source_separation_job(file: UploadFile = File(...), model_name:
   raise HTTPException(422,detail=f'Could not store source audio: {exc}')
 
 @app.get('/api/source-separation/jobs')
-def list_source_separation_jobs():
+def list_source_separation_jobs(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs ORDER BY created_at DESC').fetchall()
+  if owner: rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs WHERE owner_user_id=? ORDER BY created_at DESC',(owner,)).fetchall()
+  else: rows=c.execute('SELECT id,created_at,source_file_name,source_sha256,model_name,status,stems_json,separation_note FROM source_separation_jobs ORDER BY created_at DESC').fetchall()
  return [{'job_id':r['id'],'created_at':r['created_at'],'source_file_name':r['source_file_name'],
           'source_sha256':r['source_sha256'],'model_name':r['model_name'],'status':r['status'],
           'stems':{name:{**meta,'download_url':f"/api/source-separation/jobs/{r['id']}/stems/{name}"} for name,meta in json.loads(r['stems_json']).items()},
           'separation_note':r['separation_note']} for r in rows]
 
 @app.get('/api/source-separation/jobs/{job_id}/stems/{stem_name}')
-def download_source_separation_stem(job_id: str, stem_name: str):
+def download_source_separation_stem(job_id: str, stem_name: str, request:Request=None):
  from fastapi.responses import FileResponse
  if stem_name not in {'vocals','drums','bass','other','guitar','piano'}:
   raise HTTPException(404,'Unknown stem name')
+ owner=_request_owner(request)
  with conn() as c:
-  row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=?',(job_id,'completed')).fetchone()
+  if owner: row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=? AND owner_user_id=?',(job_id,'completed',owner)).fetchone()
+  else: row=c.execute('SELECT source_file_name,stems_json FROM source_separation_jobs WHERE id=? AND status=?',(job_id,'completed')).fetchone()
  if not row: raise HTTPException(404,'Completed separation job not found')
  meta=json.loads(row['stems_json']).get(stem_name)
  if not meta: raise HTTPException(404,'This stem is not available for the selected model.')
@@ -2021,9 +2035,11 @@ def download_source_separation_stem(job_id: str, stem_name: str):
 
 # V0.9.5 · stem-aware measurements and stem-specific exploratory descriptors.
 @app.post('/api/source-separation/jobs/{job_id}/analyze')
-def analyze_separated_stems(job_id: str):
+def analyze_separated_stems(job_id: str,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=?",(job_id,)).fetchone()
+  if owner: job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=? AND owner_user_id=?",(job_id,owner)).fetchone()
+  else: job=c.execute("SELECT id,source_file_name,model_name,status,stems_json FROM source_separation_jobs WHERE id=?",(job_id,)).fetchone()
  if not job: raise HTTPException(404,'Source-separation job not found')
  if job['status']!='completed': raise HTTPException(409,'Only completed separation jobs can be analyzed')
  stem_meta=json.loads(job['stems_json'])
@@ -2077,7 +2093,11 @@ def analyze_separated_stems(job_id: str):
     'interpretation_note':'Measurements describe a model-separated estimated stem, not a verified isolated source. Stem bleed and separation artifacts can affect all measurements.'
    }
    with conn() as c:
-    c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json) VALUES(?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json',
+    if owner:
+     c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json,owner_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json,owner_user_id=excluded.owner_user_id',
+      (job_id,stem_name,digest,_utc_now(),json.dumps(result,ensure_ascii=False),owner))
+    else:
+     c.execute('INSERT INTO source_stem_analyses(job_id,stem_name,stem_sha256,analyzed_at,result_json) VALUES(?,?,?,?,?) ON CONFLICT(job_id,stem_name) DO UPDATE SET stem_sha256=excluded.stem_sha256,analyzed_at=excluded.analyzed_at,result_json=excluded.result_json',
       (job_id,stem_name,digest,_utc_now(),json.dumps(result,ensure_ascii=False)))
    results.append({'stem_name':stem_name,'status':'analyzed','stem_sha256':digest,'duration_seconds':measured.get('duration_seconds'),
                    'integrated_lufs':measured.get('integrated_lufs_ebu_r128'),
@@ -2095,23 +2115,35 @@ def analyze_separated_stems(job_id: str):
          'method_note':'Each stem is measured independently. Vocals receive optional pYIN melody analysis; drums receive rhythm-grid analysis; bass/other/guitar/piano receive timbre descriptors. Results remain attached to the source-separation job.'}
 
 @app.get('/api/source-separation/jobs/{job_id}/analyses')
-def list_separated_stem_analyses(job_id: str):
+def list_separated_stem_analyses(job_id: str,request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=?',(job_id,)).fetchone()
+  if owner:
+   exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=? AND owner_user_id=?',(job_id,owner)).fetchone()
+   rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? AND owner_user_id=? ORDER BY stem_name',(job_id,owner)).fetchall()
+  else:
+   exists=c.execute('SELECT 1 FROM source_separation_jobs WHERE id=?',(job_id,)).fetchone()
+   rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? ORDER BY stem_name',(job_id,)).fetchall()
   if not exists: raise HTTPException(404,'Source-separation job not found')
-  rows=c.execute('SELECT id,stem_name,stem_sha256,analyzed_at,result_json FROM source_stem_analyses WHERE job_id=? ORDER BY stem_name',(job_id,)).fetchall()
  return [{'analysis_id':r['id'],'stem_name':r['stem_name'],'stem_sha256':r['stem_sha256'],'analyzed_at':r['analyzed_at'],'result':json.loads(r['result_json'])} for r in rows]
 
 @app.get('/api/source-separation/compare')
-def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
+def compare_separated_stems(job_a: str, job_b: str, stem_name: str,request:Request=None):
  """Compare two already-saved analyses of the same estimated stem type."""
  allowed_stems={'vocals','drums','bass','other','guitar','piano'}
  if stem_name not in allowed_stems:
   raise HTTPException(400,'Unsupported stem name')
  if job_a == job_b:
   raise HTTPException(400,'Choose two different separation jobs')
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
+  if owner:
+   rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
+      j.source_file_name,j.model_name,j.source_sha256
+      FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id AND j.owner_user_id=?
+      WHERE a.job_id IN (?,?) AND a.stem_name=? AND a.owner_user_id=?""",(owner,job_a,job_b,stem_name,owner)).fetchall()
+  else:
+   rows=c.execute("""SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,
       j.source_file_name,j.model_name,j.source_sha256
       FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id
       WHERE a.job_id IN (?,?) AND a.stem_name=?""",(job_a,job_b,stem_name)).fetchall()
@@ -2149,8 +2181,8 @@ def compare_separated_stems(job_a: str, job_b: str, stem_name: str):
          'method_note':'Descriptive comparison of saved model-separated estimates. Differences may reflect source content, duration, model/version, stem bleed and separation artifacts; they are not causal or quality scores. Compare like-for-like stems and review audio by listening.'}
 
 @app.get('/api/source-separation/comparison.csv')
-def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str):
- result=compare_separated_stems(job_a,job_b,stem_name)
+def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str,request:Request=None):
+ result=compare_separated_stems(job_a,job_b,stem_name,request)
  buf=io.StringIO(newline=''); writer=csv.writer(buf)
  writer.writerow(['stem_name','metric','job_a_file','job_a_model','job_a_value','job_b_file','job_b_model','job_b_value','difference_b_minus_a'])
  for item in result['metrics']:
@@ -2159,9 +2191,11 @@ def export_stem_comparison_csv(job_a: str, job_b: str, stem_name: str):
  return Response(content='\ufeff'+buf.getvalue(),media_type='text/csv; charset=utf-8',headers={'Content-Disposition':f'attachment; filename=TNMAA_{stem_name}_Comparison.csv'})
 
 @app.get('/api/source-separation/stem-analyses.csv')
-def export_separated_stem_analyses_csv():
+def export_separated_stem_analyses_csv(request:Request=None):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id ORDER BY a.id').fetchall()
+  if owner: rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id AND j.owner_user_id=? WHERE a.owner_user_id=? ORDER BY a.id',(owner,owner)).fetchall()
+  else: rows=c.execute('SELECT a.job_id,a.stem_name,a.stem_sha256,a.analyzed_at,a.result_json,j.source_file_name,j.model_name FROM source_stem_analyses a JOIN source_separation_jobs j ON j.id=a.job_id ORDER BY a.id').fetchall()
  if not rows: raise HTTPException(404,'No separated-stem analyses are available yet')
  buf=io.StringIO(newline='');writer=csv.writer(buf)
  writer.writerow(['job_id','source_file_name','model_name','stem_name','stem_sha256','analyzed_at','metric','value'])
