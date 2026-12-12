@@ -101,7 +101,7 @@ def main() -> int:
     rendered = json.dumps(report, indent=2, ensure_ascii=False)
     print(rendered)
     if args.json_path:
-        Path(args.json_path).write_text(rendered + "\\n", encoding="utf-8")
+        Path(args.json_path).write_text(rendered + "\n", encoding="utf-8")
     return 0 if report["status"] == "PASS" else 2
 
 
