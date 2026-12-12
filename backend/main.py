@@ -38,8 +38,12 @@ app=FastAPI(title=APP_NAME,version=APP_VERSION)
 app.add_middleware(CORSMiddleware,allow_origins=['*'],allow_methods=['GET','POST','PATCH','DELETE'],allow_headers=['*'])
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 
+from core.database import SQLiteDatabase
+
+DATABASE = SQLiteDatabase(DB)
+
 def conn():
- c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); return c
+ return DATABASE.connect()
 
 def init_db():
  with conn() as c:
