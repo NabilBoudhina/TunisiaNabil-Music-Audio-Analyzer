@@ -196,7 +196,25 @@ async function analyzeUploadedFile(file,index,total){
  if(!accepted.job_id)throw new Error('لم يُرجع الخادم رقم مهمة التحليل.');
  const deadline=Date.now()+60*60*1000;
  while(Date.now()<deadline){
-  const job=await readApiJson(await fetch('/api/analyze/jobs/'+encodeURIComponent(accepted.job_id)));
+  let jobResponse=null,lastNetworkError=null;
+  for(let retry=0;retry<11;retry++){
+   try{
+    jobResponse=await fetch('/api/analyze/jobs/'+encodeURIComponent(accepted.job_id),{cache:'no-store'});
+    if([502,503,504].includes(jobResponse.status)){
+     if(retry===10)break;
+     $('status').textContent=lang.value==='ar'?'الخادم يعيد التشغيل؛ جارٍ إعادة الاتصال بمهمة التحليل…':'Server restarting; reconnecting to the analysis job…';
+     await new Promise(resolve=>setTimeout(resolve,2000));continue;
+    }
+    break;
+   }catch(networkError){
+    lastNetworkError=networkError;
+    if(retry===10)throw new Error('انقطع الاتصال بالخادم أثناء التحليل. أُبقيت المهمة مسجلة؛ أعد فتح الصفحة وتحقق من مكتبة التحاليل قبل إعادة رفع الملف. ('+String(networkError.message||networkError)+')');
+    $('status').textContent=lang.value==='ar'?'انقطع الاتصال مؤقتاً؛ جارٍ استئنافه دون إعادة رفع الملف…':'Temporary connection loss; resuming without re-uploading…';
+    await new Promise(resolve=>setTimeout(resolve,2000));
+   }
+  }
+  if(!jobResponse)throw new Error('تعذر استعادة الاتصال بمهمة التحليل: '+String(lastNetworkError?.message||'network unavailable'));
+  const job=await readApiJson(jobResponse);
   if(!job.status)throw new Error('لم تُرجع خدمة المهام حالة صالحة.');
   if(job.status==='completed'){
    if(!job.result_analysis_id)throw new Error('اكتملت المهمة دون رقم التحليل المحفوظ.');
