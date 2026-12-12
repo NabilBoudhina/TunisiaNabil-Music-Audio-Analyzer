@@ -1,4 +1,4 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
@@ -83,6 +83,14 @@ async def enforce_authenticated_api_access(request, call_next):
 def conn():
  # Resolve DB at call time so tests and runtime overrides remain effective.
  return SQLiteDatabase(DB).connect()
+
+def _request_owner(request: Request) -> str | None:
+ # Legacy single-workspace mode remains available until auth rollout is enabled.
+ user = getattr(request.state, "user", None)
+ if not isinstance(user, dict):
+  return None
+ owner = user.get("user_id")
+ return owner if isinstance(owner, str) and owner else None
 
 def init_db():
  with conn() as c:
@@ -468,29 +476,45 @@ async def analyze_vocal(file:UploadFile=File(...)):
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/analyses')
-def analyses():
- with conn() as c: rows=c.execute('SELECT id,created_at,file_name FROM analyses ORDER BY id DESC').fetchall()
+def analyses(request:Request):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   rows=c.execute('SELECT id,created_at,file_name FROM analyses WHERE owner_user_id=? ORDER BY id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute('SELECT id,created_at,file_name FROM analyses ORDER BY id DESC').fetchall()
  return [dict(x) for x in rows]
 
 @app.get('/api/analyses/{analysis_id}')
-def analysis_detail(analysis_id:int):
- with conn() as c: row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
+def analysis_detail(analysis_id:int,request:Request):
+ owner=_request_owner(request)
+ with conn() as c:
+  if owner:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(analysis_id,owner)).fetchone()
+  else:
+   row=c.execute('SELECT result_json FROM analyses WHERE id=?',(analysis_id,)).fetchone()
  if not row: raise HTTPException(404,'Analysis not found')
  return json.loads(row['result_json'])
 
 @app.post('/api/compare')
-def compare(payload:dict):
+def compare(payload:dict,request:Request):
  ref_id=payload.get('reference_id'); exp_id=payload.get('experimental_id')
  if not ref_id or not exp_id: raise HTTPException(400,'reference_id and experimental_id are required')
+ owner=_request_owner(request)
  with conn() as c:
-  r=c.execute('SELECT result_json FROM analyses WHERE id=?',(ref_id,)).fetchone(); e=c.execute('SELECT result_json FROM analyses WHERE id=?',(exp_id,)).fetchone()
+  if owner:
+   r=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(ref_id,owner)).fetchone()
+   e=c.execute('SELECT result_json FROM analyses WHERE id=? AND owner_user_id=?',(exp_id,owner)).fetchone()
+  else:
+   r=c.execute('SELECT result_json FROM analyses WHERE id=?',(ref_id,)).fetchone()
+   e=c.execute('SELECT result_json FROM analyses WHERE id=?',(exp_id,)).fetchone()
  if not r or not e: raise HTTPException(404,'One or both analysis IDs were not found')
  a=json.loads(r['result_json']); b=json.loads(e['result_json'])
 
  return {'reference':{'id':ref_id,'file_name':a['file_name']},'experimental':{'id':exp_id,'file_name':b['file_name']},**comparison(a,b)}
 
 @app.post('/api/compare/relative')
-def relative_analysis_comparison(payload:dict):
+def relative_analysis_comparison(payload:dict,request:Request):
  ids=payload.get('analysis_ids')
  reference_id=payload.get('reference_id')
  if not isinstance(ids,list) or not ids:
@@ -504,8 +528,12 @@ def relative_analysis_comparison(payload:dict):
  if reference_id is not None and (not isinstance(reference_id,int) or isinstance(reference_id,bool) or reference_id not in ids):
   raise HTTPException(400,'reference_id must be one of the selected analysis_ids')
  placeholders=','.join('?' for _ in ids)
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders})',(tuple(ids))).fetchall()
+  if owner:
+   rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders}) AND owner_user_id=?',(*ids,owner)).fetchall()
+  else:
+   rows=c.execute(f'SELECT id,file_name,result_json FROM analyses WHERE id IN ({placeholders})',tuple(ids)).fetchall()
  by_id={int(row['id']):row for row in rows}
  missing=[analysis_id for analysis_id in ids if analysis_id not in by_id]
  if missing:
