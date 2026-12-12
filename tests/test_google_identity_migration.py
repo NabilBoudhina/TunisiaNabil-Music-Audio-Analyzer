@@ -31,7 +31,7 @@ def test_upgrade_adds_identity_tables_and_keeps_legacy_unassigned():
     }
     assert db.execute("SELECT owner_user_id FROM analyses WHERE id=1").fetchone()[0] is None
     assert db.execute("SELECT owner_user_id FROM projects WHERE id=1").fetchone()[0] is None
-    assert db.execute("SELECT owner_user_id FROM youtube_metric_snapshots WHERE id=1").fetchone() is None
+    assert db.execute("SELECT owner_user_id FROM youtube_metric_snapshots WHERE id=1").fetchone()[0] is None
     assert db.execute("SELECT owner_user_id FROM timbre_dataset_annotations WHERE id=1").fetchone() is None
     assert db.execute("SELECT result_json FROM analyses WHERE id=1").fetchone()[0] == '{\\\"lufs\\\":-8.2}'
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
