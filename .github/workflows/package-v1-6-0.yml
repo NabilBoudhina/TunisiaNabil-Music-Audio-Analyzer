@@ -1,0 +1,39 @@
+name: TNMAA V1.6.0 source package
+
+on:
+  push:
+    branches:
+      - fix/lra-ebu-tech3342
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout exact release source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build source ZIP and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(cat VERSION.txt)"
+          test "$VERSION" = "1.6.0"
+          ZIP="TNMAA_V${VERSION}_source_${GITHUB_SHA::12}.zip"
+          git archive --format=zip --output="$ZIP" HEAD
+          sha256sum "$ZIP" > "$ZIP.sha256"
+          unzip -t "$ZIP"
+          echo "PACKAGE=$ZIP" >> "$GITHUB_ENV"
+      - name: Upload source package
+        uses: actions/upload-artifact@v4
+        with:
+          name: TNMAA-V1.6.0-source
+          path: |
+            ${{ env.PACKAGE }}
+            ${{ env.PACKAGE }}.sha256
+          if-no-files-found: error
+          retention-days: 30
