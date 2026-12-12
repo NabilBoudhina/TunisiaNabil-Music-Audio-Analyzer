@@ -40,10 +40,9 @@ ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 
 from core.database import SQLiteDatabase
 
-DATABASE = SQLiteDatabase(DB)
-
 def conn():
- return DATABASE.connect()
+ # Resolve DB at call time so tests and runtime overrides remain effective.
+ return SQLiteDatabase(DB).connect()
 
 def init_db():
  with conn() as c:
