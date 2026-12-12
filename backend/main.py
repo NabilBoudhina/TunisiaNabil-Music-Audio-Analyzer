@@ -46,6 +46,9 @@ app.add_middleware(
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 
 from core.database import SQLiteDatabase
+from .auth_routes import router as auth_router
+
+app.include_router(auth_router)
 
 def conn():
  # Resolve DB at call time so tests and runtime overrides remain effective.
