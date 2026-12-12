@@ -34,3 +34,20 @@ def test_true_peak_fixture_runner_rejects_mono_audio(tmp_path):
     result = validate_case(20, str(fixture))
     assert result["status"] == "ERROR"
     assert "stereo" in result["reason"]
+
+
+def test_true_peak_runner_rejects_reusing_one_file_for_multiple_offsets(tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+    from scripts import validate_ebu_true_peak as validator
+
+    fixture = tmp_path / "same.wav"
+    sf.write(fixture, np.full((4800, 2), 0.5), 48000)
+    monkeypatch.setattr(validator, "true_peak_dbtp", lambda channels: 0.0)
+
+    report = validator.build_report({n: str(fixture) for n in range(20, 24)})
+
+    assert report["status"] == "INCOMPLETE_OR_FAILED"
+    assert report["summary"]["PASS"] == 1
+    assert report["summary"]["ERROR"] == 3
+    assert "duplicates case 20" in report["cases"][1]["reason"]
