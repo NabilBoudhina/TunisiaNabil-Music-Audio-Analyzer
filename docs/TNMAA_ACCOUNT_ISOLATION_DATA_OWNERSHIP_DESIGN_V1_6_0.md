@@ -90,3 +90,42 @@ Only after identity, ownership, durable storage, and CSRF/state protections are 
 ## 8. Explicit non-goals of this draft
 
 This document does not implement authentication, change database schema, assign ownership, enable OAuth, provision infrastructure, or authorize a Production deployment.
+
+
+## 9. Schema-specific inventory from the current code review
+
+The following table names are present in the inspected `init_db()` implementation. This is a targeted inventory, not a complete enumeration of every table or every route.
+
+| Current table | Initial classification | Ownership / migration concern |
+|---|---|---|
+| `analyses` | private research record / legacy-unassigned | No owner column; analysis JSON and file metadata must remain unchanged. |
+| `projects` | private | Project membership is mediated by `project_analyses`; both project and linked analyses require consistent ownership checks. |
+| `project_analyses` | relationship | Validate that the project owner and analysis owner match before linking. |
+| `analysis_sessions` | private child record | Must inherit and enforce the parent project's owner; embedded analysis ID lists also need validation. |
+| `analysis_jobs` | operational/private | Jobs and checkpoint paths must be scoped to the initiating owner; background workers must re-check ownership. |
+| `source_separation_jobs` | private/derived | Output directories and stem download endpoints must be owner-scoped. |
+| `source_stem_analyses` | private/derived child | Ownership follows the source-separation job; preserve hashes and provenance. |
+| `benchmark_sets`, `benchmark_tracks` | shared reference or private corpus; currently unclassified | Existing seeded TNMAA corpus must be explicitly classified; do not expose arbitrary linked analyses as public. |
+| `youtube_videos` | mixed public metadata / private linkage | Public video metadata must be separated from private account linkage. |
+| `youtube_metric_snapshots` | mixed; source-dependent | Manual CSV snapshots and future OAuth owner reports need explicit source and owner boundaries. |
+| `youtube_ad_campaign_daily` | private owner analytics | Campaign reports must never be globally visible. |
+| `youtube_traffic_source_daily`, `youtube_retention_points`, `youtube_music_sections` | private owner analytics/research | Require ownership through the associated video or an explicit owner relation; validate all import/export paths. |
+| `timbre_dataset_annotations`, `timbre_annotation_reviews`, `multi_instrument_presence_labels` | private research dataset unless deliberately shared | Annotator/reviewer identity is not equivalent to authenticated account ownership. |
+| `dataset_recording_metadata`, `external_test_annotations`, `external_test_reviews`, `external_test_runs` | research dataset with rights-sensitive classification | Preserve dataset partition, source hashes, rights status, and review provenance; sharing must be explicit. |
+
+### SQL and migration compatibility warning
+
+The current application uses SQLite-specific constructs and assumptions, including `INTEGER PRIMARY KEY AUTOINCREMENT`, `INSERT OR IGNORE`, `PRAGMA`, positional `?` parameters, SQLite row objects, and `lastrowid`. The current `SQLiteDatabase` adapter is a connection boundary, not a database portability layer. Adding owner columns alone does not make the application multi-user safe, and swapping in PostgreSQL would require a deliberate SQL compatibility layer, driver, migration tooling, and integration tests.
+
+### Route-level enforcement inventory
+
+Ownership checks must cover more than ordinary CRUD routes: analysis creation/list/detail, project/session CRUD, benchmark links, YouTube imports and exports, CSV/PDF generation, batch analysis, source-separation outputs, worker claims/checkpoints, and any file download endpoint. A route-by-route matrix must be produced before implementation. Any route not yet classified should remain unavailable to unauthenticated public multi-user traffic.
+
+## 10. Immediate implementation sequence
+
+1. Finish the existing CI and Preview deployment checks for the design-only commits.
+2. Build a route/table inventory with read, create, update, delete, export, and file-access operations.
+3. Add isolated test fixtures with two synthetic users and deliberately cross-linked records; no production data is needed.
+4. Implement authorization only after choosing the identity/session mechanism and defining the legacy single-owner migration policy.
+5. Add schema changes as versioned, additive migrations with backup/restore verification and rollback tests.
+6. Keep all work on the development branch until the full suite, migration tests, and manual security review pass.
