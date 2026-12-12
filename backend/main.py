@@ -27,7 +27,7 @@ from .multilabel_instruments import multilabel_readiness, evaluate_multilabel_ba
 from .source_separation import demucs_available, separate_audio, validate_model, model_weights_cached, ALLOWED_MODELS
 import hashlib
 import uuid
-import asyncio, socket, logging, urllib.request, urllib.parse
+import asyncio, socket, logging, urllib.request, urllib.parse, secrets
 from .worker_supervisor import run_worker_with_retries, default_worker_command
 from .job_claims import claim_job_fenced, ensure_lease_columns, renew_lease, release_lease
 logger=logging.getLogger('tnmaa.api')
