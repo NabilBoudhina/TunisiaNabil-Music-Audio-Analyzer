@@ -1003,8 +1003,8 @@ def benchmark_evolution(set_id: int,request:Request=None):
             ]}
 
 @app.get('/api/benchmarks/{set_id}/evolution.csv')
-def benchmark_evolution_csv(set_id: int):
-    data = benchmark_evolution(set_id)
+def benchmark_evolution_csv(set_id: int,request:Request=None):
+    data = benchmark_evolution(set_id,request)
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(['year','title','role','analysis_id','metric','value','trend_slope_per_year','trend_pearson_r','trend_reference_n'])
@@ -1215,7 +1215,7 @@ def list_youtube_videos(request:Request):
 
 @app.get('/api/youtube/benchmarks/{set_id}/report')
 def youtube_benchmark_report(set_id:int,request:Request=None):
-    audio=_benchmark_report(set_id)
+    audio=_benchmark_report(set_id,request)
     owner=_request_owner(request)
     with conn() as c:
         query="""SELECT v.video_id,v.video_title,v.benchmark_track_id,s.* FROM youtube_videos v
@@ -1265,8 +1265,8 @@ def youtube_benchmark_report(set_id:int,request:Request=None):
         'No missing values are imputed. Tracks without a video link or audio analysis remain unpaired.' ]}
 
 @app.get('/api/youtube/benchmarks/{set_id}/report.csv')
-def youtube_benchmark_report_csv(set_id:int):
-    data=youtube_benchmark_report(set_id); output=io.StringIO(); w=csv.writer(output)
+def youtube_benchmark_report_csv(set_id:int,request:Request=None):
+    data=youtube_benchmark_report(set_id,request); output=io.StringIO(); w=csv.writer(output)
     w.writerow(['year','track','role','video_id','snapshot_date','audio_analysis_available',*_YT_FIELDS])
     for t in data['tracks']:
         s=t['youtube_snapshot'] or {}
