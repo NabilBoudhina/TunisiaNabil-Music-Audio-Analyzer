@@ -49,6 +49,20 @@ MAX_AUDIO_BATCH_UPLOAD_BYTES = 120 * 1024 * 1024
 # Keep heavyweight Demucs work off the ASGI event loop and serialize it on small instances.
 SOURCE_SEPARATION_SEMAPHORE = asyncio.Semaphore(1)
 
+# Keep memory-intensive musicology analyses off the ASGI event loop and bounded.
+MUSIC_ANALYSIS_SEMAPHORE = asyncio.Semaphore(1)
+
+
+async def _run_music_analysis(function, *args, **kwargs):
+    try:
+        await asyncio.wait_for(MUSIC_ANALYSIS_SEMAPHORE.acquire(), timeout=0.25)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Music analysis is busy. Please retry when the current job finishes.")
+    try:
+        return await asyncio.to_thread(function, *args, **kwargs)
+    finally:
+        MUSIC_ANALYSIS_SEMAPHORE.release()
+
 
 def _sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
     """Hash a file incrementally so large audio stems are not loaded into RAM."""
@@ -425,7 +439,7 @@ async def phrase_analysis(file:UploadFile=File(...), window_s:float=8.0, hop_s:f
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  result=analyze_melodic_modal_timeline(temp,window_s=window_s,hop_s=hop_s)
+  result=await _run_music_analysis(analyze_melodic_modal_timeline,temp,window_s=window_s,hop_s=hop_s)
   result['file_name']=file.filename or 'vocal_stem'
   return result
  except HTTPException: raise
@@ -440,7 +454,7 @@ async def melodic_detail(file:UploadFile=File(...)):
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  vocal=analyze_vocal_stem(temp)
+  vocal=await _run_music_analysis(analyze_vocal_stem,temp)
   events=vocal.get('note_events',[])
   return {'file_name':file.filename or 'vocal_stem',
           'interval_analysis':intervals_from_note_events(events),
@@ -465,8 +479,8 @@ async def compare_melodies(reference_file:UploadFile=File(...),comparison_file:U
    suffix=Path(upload.filename or '').suffix.lower()
    if suffix not in ALLOWED: raise HTTPException(400,'Supported formats: MP3, WAV, FLAC, OGG, M4A')
    path=await _limited_temp_upload(upload,suffix)
-   temps.append(path); extracted.append(analyze_vocal_stem(path))
-  result=compare_melodic_contours(extracted[0].get('note_events',[]),extracted[1].get('note_events',[]))
+   temps.append(path); extracted.append(await _run_music_analysis(analyze_vocal_stem,path))
+  result=await _run_music_analysis(compare_melodic_contours,extracted[0].get('note_events',[]),extracted[1].get('note_events',[]))
   return {'reference_file':reference_file.filename or 'reference',
           'comparison_file':comparison_file.filename or 'comparison', **result}
  except HTTPException: raise
@@ -482,7 +496,8 @@ async def maqam_profile(file:UploadFile=File(...)):
  temp=None
  try:
   temp=await _limited_temp_upload(file,suffix)
-  return {'file_name':file.filename or 'audio', **analyze_maqam_profile(temp)}
+  profile=await _run_music_analysis(analyze_maqam_profile,temp)
+   return {'file_name':file.filename or 'audio', **profile}
  except HTTPException: raise
  except Exception as exc: raise HTTPException(422,detail=f'Maqam profile analysis failed: {exc}')
  finally:
