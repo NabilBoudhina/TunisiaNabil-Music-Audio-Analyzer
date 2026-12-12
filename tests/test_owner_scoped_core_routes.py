@@ -77,3 +77,25 @@ def test_new_projects_are_written_with_authenticated_owner(monkeypatch, tmp_path
     )
     assert response.status_code == 200
     assert response.json()["owner_user_id"] == "u1"
+
+
+def test_source_separation_jobs_are_filtered_by_owner(monkeypatch, tmp_path):
+    client = prepare_authenticated_client(monkeypatch, tmp_path)
+    with main.conn() as connection:
+        connection.execute(
+            """INSERT INTO source_separation_jobs
+               (id,created_at,source_file_name,source_sha256,model_name,status,
+                output_dir,stems_json,log_text,separation_note,owner_user_id)
+               VALUES ('mine-job','t','mine.mp3','a','htdemucs','completed',
+                       '/tmp/mine','{}','','note','u1')"""
+        )
+        connection.execute(
+            """INSERT INTO source_separation_jobs
+               (id,created_at,source_file_name,source_sha256,model_name,status,
+                output_dir,stems_json,log_text,separation_note,owner_user_id)
+               VALUES ('other-job','t','other.mp3','b','htdemucs','completed',
+                       '/tmp/other','{}','','note','u2')"""
+        )
+    response = client.get("/api/source-separation/jobs")
+    assert response.status_code == 200
+    assert [item["job_id"] for item in response.json()] == ["mine-job"]
