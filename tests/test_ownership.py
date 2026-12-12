@@ -129,6 +129,9 @@ def test_authenticated_benchmark_link_requires_same_owner(monkeypatch):
     connection.execute(
         "INSERT INTO benchmark_tracks(id,benchmark_set_id,year,role,owner_user_id) VALUES(10,1,2025,'experimental','u1')"
     )
+    # Commit fixture rows before exercising a route whose transaction should
+    # roll back only its own failed operation.
+    connection.commit()
     monkeypatch.setattr(main, "conn", lambda: connection)
     request = SimpleNamespace(state=SimpleNamespace(user={"user_id": "u1"}))
 
