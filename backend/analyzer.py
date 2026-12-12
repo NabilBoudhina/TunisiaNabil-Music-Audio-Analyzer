@@ -1,5 +1,7 @@
 """Research-oriented audio analysis. Values are measurements, not quality scores."""
 from pathlib import Path
+import subprocess
+import tempfile
 import numpy as np
 import librosa
 import pyloudnorm as pyln
@@ -126,8 +128,46 @@ def measure_loudness_metrics(channels, sr):
     return integrated, lra
 
 
+def _load_audio_native(path):
+    """Decode supported containers to PCM without resampling or changing channels.
+
+    SoundFile handles WAV/FLAC directly. For containers such as M4A that
+    libsndfile cannot decode, use the bundled FFmpeg decoder and retain the
+    source sample rate; no -ar option or lossy output codec is applied.
+    """
+    try:
+        return librosa.load(path, sr=None, mono=False, dtype=np.float64)
+    except Exception as direct_error:
+        suffix = Path(path).suffix.lower()
+        if suffix not in {".m4a", ".mp3", ".ogg"}:
+            raise
+        try:
+            import imageio_ffmpeg
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                decoded_path = tmp.name
+            try:
+                completed = subprocess.run(
+                    [ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(path),
+                     "-map", "0:a:0", "-vn", "-c:a", "pcm_f32le", decoded_path],
+                    capture_output=True, text=True, timeout=300, check=False
+                )
+                if completed.returncode != 0:
+                    detail = (completed.stderr or "FFmpeg could not decode this audio file.")[-1200:]
+                    raise ValueError(detail)
+                return librosa.load(decoded_path, sr=None, mono=False, dtype=np.float64)
+            finally:
+                Path(decoded_path).unlink(missing_ok=True)
+        except Exception as decode_error:
+            raise ValueError(
+                f"Could not decode {suffix or 'audio'} file. "
+                "Try exporting it as WAV or FLAC. "
+                f"Decoder detail: {decode_error}"
+            ) from direct_error
+
+
 def analyze_audio(path, original_name):
-    y, sr = librosa.load(path, sr=None, mono=False, dtype=np.float64)
+    y, sr = _load_audio_native(path)
     channels = y[np.newaxis, :] if y.ndim == 1 else y
     mono = np.mean(channels, axis=0)
     peak = float(np.max(np.abs(channels)))
