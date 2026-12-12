@@ -43,8 +43,10 @@ function setLang(c){
  if($('professionalPeriod'))$('professionalPeriod').textContent=c==='ar'?'/ شهرياً':c==='fr'?'/ mois':'/ month';
  if($('fileName')&&!selected.length)$('fileName').textContent=locale.none||plans.free;
 }
-lang.onchange=()=>{setLang(lang.value);loadProjectWorkspace();loadBenchmarks();if(typeof loadExternalTestAnnotations==='function'){loadExternalTestAnnotations();refreshExternalTestReadiness();loadExternalTestRuns()}};
-setLang(lang.value||'ar');
+const savedLanguage=(()=>{try{return localStorage.getItem('tnmaa-language')}catch(_){return null}})();
+if(savedLanguage&&['ar','fr','en'].includes(savedLanguage))lang.value=savedLanguage;
+lang.addEventListener('change',()=>{try{localStorage.setItem('tnmaa-language',lang.value)}catch(_){};setLang(['ar','fr','en'].includes(lang.value)?lang.value:'ar');loadProjectWorkspace();loadBenchmarks();if(typeof loadExternalTestAnnotations==='function'){loadExternalTestAnnotations();refreshExternalTestReadiness();loadExternalTestRuns()}});
+setLang(['ar','fr','en'].includes(lang.value)?lang.value:'ar');
 input.onchange=()=>{
  const files=[...input.files],total=files.reduce((sum,file)=>sum+file.size,0);
  selected=[];
