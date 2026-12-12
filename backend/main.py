@@ -1767,14 +1767,21 @@ def timbre_annotation_quality(request:Request=None):
  return annotation_quality_report(rows,reviews)
 
 @app.get('/api/dataset/annotator-agreement')
-def get_annotator_agreement(partition: str = 'training', label_field: str = 'instrument_family'):
+def get_annotator_agreement(partition: str = 'training', label_field: str = 'instrument_family', request: Request = None):
  if partition not in ('training','external_test'):
   raise HTTPException(400,'partition must be training or external_test')
  if label_field not in ('instrument_family','instrument_label'):
   raise HTTPException(400,'label_field must be instrument_family or instrument_label')
  table='timbre_dataset_annotations' if partition=='training' else 'external_test_annotations'
+ owner=_request_owner(request)
  with conn() as c:
-  rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} ORDER BY id').fetchall()]
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,table)
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} WHERE owner_user_id=? ORDER BY id',(owner,)).fetchall()]
+  else:
+   rows=[dict(r) for r in c.execute(f'SELECT file_sha256,start_s,end_s,instrument_family,instrument_label,annotator FROM {table} ORDER BY id').fetchall()]
  result=pairwise_annotator_agreement(rows,label_field=label_field)
  result['dataset_partition']=partition
  return result
@@ -1956,19 +1963,36 @@ async def create_external_test_annotation(file: UploadFile = File(...), start_s:
   if temp and os.path.exists(temp): os.unlink(temp)
 
 @app.get('/api/dataset/external-test-annotations')
-def list_external_test_annotations():
+def list_external_test_annotations(request: Request):
+ owner=_request_owner(request)
  with conn() as c:
-  rows=c.execute('SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,COALESCE(r.status,\'pending\') AS review_status,COALESCE(r.reviewer,"") AS reviewer,COALESCE(r.review_note,"") AS review_note FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id ORDER BY a.id DESC').fetchall()
+  query='''SELECT a.id,a.created_at,a.file_name,a.file_sha256,a.start_s,a.end_s,a.instrument_family,a.instrument_label,a.annotator,a.annotation_source,a.notes,
+           COALESCE(r.status,'pending') AS review_status,COALESCE(r.reviewer,'') AS reviewer,COALESCE(r.review_note,'') AS review_note
+           FROM external_test_annotations a LEFT JOIN external_test_reviews r ON r.annotation_id=a.id'''
+  if owner:
+   from .ownership import require_owner_column, OwnershipSchemaUnavailable
+   try: require_owner_column(c,'external_test_annotations')
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   rows=c.execute(query+' WHERE a.owner_user_id=? ORDER BY a.id DESC',(owner,)).fetchall()
+  else:
+   rows=c.execute(query+' ORDER BY a.id DESC').fetchall()
  return [dict(r) for r in rows]
 
 @app.patch('/api/dataset/external-test-annotations/{annotation_id}/review')
-def review_external_test_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_external_test_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''), request: Request = None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM external_test_annotations WHERE id=?',(annotation_id,)).fetchone()
-  if not exists: raise HTTPException(404,'External annotation not found')
+  if owner:
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try: require_owned_record(c,'external_test_annotations',annotation_id,owner)
+   except OwnershipSchemaUnavailable as exc: raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound: raise HTTPException(404,'External annotation not found')
+  else:
+   exists=c.execute('SELECT id FROM external_test_annotations WHERE id=?',(annotation_id,)).fetchone()
+   if not exists: raise HTTPException(404,'External annotation not found')
   c.execute('INSERT INTO external_test_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?) ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at',
             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
  return {'annotation_id':annotation_id,'status':status,'reviewer':reviewer,'review_note':review_note.strip()}
