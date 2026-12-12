@@ -1780,13 +1780,23 @@ def get_annotator_agreement(partition: str = 'training', label_field: str = 'ins
  return result
 
 @app.patch('/api/dataset/timbre-annotations/{annotation_id}/review')
-def review_timbre_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form('')):
+def review_timbre_annotation(annotation_id: int, status: str = Form(...), reviewer: str = Form(...), review_note: str = Form(''), request: Request = None):
  status=status.strip().lower(); reviewer=reviewer.strip()
  if status not in VALID_REVIEW_STATUSES: raise HTTPException(400,'Review status must be pending, accepted or rejected')
  if status != 'pending' and not reviewer: raise HTTPException(400,'Reviewer name is required for accepted or rejected decisions')
+ owner=_request_owner(request)
  with conn() as c:
-  exists=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
-  if not exists: raise HTTPException(404,'Annotation not found')
+  if owner:
+   from .ownership import require_owned_record, OwnershipSchemaUnavailable, OwnedResourceNotFound
+   try:
+    require_owned_record(c,'timbre_dataset_annotations',annotation_id,owner)
+   except OwnershipSchemaUnavailable as exc:
+    raise HTTPException(503,'Account ownership schema is not ready.') from exc
+   except OwnedResourceNotFound:
+    raise HTTPException(404,'Annotation not found')
+  else:
+   exists=c.execute('SELECT id FROM timbre_dataset_annotations WHERE id=?',(annotation_id,)).fetchone()
+   if not exists: raise HTTPException(404,'Annotation not found')
   c.execute('''INSERT INTO timbre_annotation_reviews(annotation_id,status,reviewer,review_note,reviewed_at) VALUES(?,?,?,?,?)
                ON CONFLICT(annotation_id) DO UPDATE SET status=excluded.status,reviewer=excluded.reviewer,review_note=excluded.review_note,reviewed_at=excluded.reviewed_at''',
             (annotation_id,status,reviewer,review_note.strip(),_utc_now()))
