@@ -942,3 +942,128 @@ if($('resolveAudioYoutubeBtn')){
  currency.addEventListener('change',render);period.addEventListener('change',render);
  lang?.addEventListener('change',render);render();
 })();
+
+/* Neutral relative comparison — descriptive only, never a ranking. */
+Object.assign(T.en,{
+ relativeCompareTitle:'Relative musical comparison',
+ relativeCompareSubtitle:'Compare measured differences without ranking works or judging artistic value.',
+ relativeCompareButton:'Show descriptive comparison',
+ relativeCompareWorking:'Building descriptive comparison…',
+ relativeCompareDone:'Descriptive comparison complete.',
+ relativeCompareFailed:'Could not build comparison: ',
+ relativeCompareSelect:'Select at least one analyzed work.',
+ relativeCompareNotice:'EBU is a technical reference, not an aesthetic standard. The selected reference is a calculation anchor only.',
+ relativeCompareValue:'Measured value',
+ relativeCompareDelta:'Difference from reference',
+ relativeCompareMissing:'Not measured',
+ relativeCompareNoReference:'No reference selected'
+});
+Object.assign(T.fr,{
+ relativeCompareTitle:'Comparaison musicale relative',
+ relativeCompareSubtitle:'Comparez les différences mesurées sans classer les œuvres ni juger leur valeur artistique.',
+ relativeCompareButton:'Afficher la comparaison descriptive',
+ relativeCompareWorking:'Construction de la comparaison descriptive…',
+ relativeCompareDone:'Comparaison descriptive terminée.',
+ relativeCompareFailed:'Comparaison impossible : ',
+ relativeCompareSelect:'Sélectionnez au moins une œuvre analysée.',
+ relativeCompareNotice:'EBU est une référence technique, pas une norme esthétique. Le morceau de référence sert uniquement d’ancrage de calcul.',
+ relativeCompareValue:'Valeur mesurée',
+ relativeCompareDelta:'Écart par rapport à la référence',
+ relativeCompareMissing:'Non mesuré',
+ relativeCompareNoReference:'Aucune référence sélectionnée'
+});
+Object.assign(T.ar,{
+ relativeCompareTitle:'المقارنة الموسيقية النسبية',
+ relativeCompareSubtitle:'قارن الفروق المقاسة دون ترتيب الأعمال أو الحكم على قيمتها الفنية.',
+ relativeCompareButton:'عرض المقارنة الوصفية',
+ relativeCompareWorking:'جارٍ إعداد المقارنة الوصفية…',
+ relativeCompareDone:'اكتملت المقارنة الوصفية.',
+ relativeCompareFailed:'تعذّر إعداد المقارنة: ',
+ relativeCompareSelect:'اختر عملاً واحداً على الأقل من الأعمال المحللة.',
+ relativeCompareNotice:'EBU مرجع تقني وليس معياراً جمالياً. العمل المرجعي نقطة حسابية فقط.',
+ relativeCompareValue:'القيمة المقاسة',
+ relativeCompareDelta:'الفرق عن العمل المرجعي',
+ relativeCompareMissing:'لم يُقَس',
+ relativeCompareNoReference:'دون عمل مرجعي'
+});
+setLang(lang.value);
+
+const relativeMetricLabels={
+ integrated_lufs_ebu_r128:'Integrated Loudness (LUFS)',
+ lra_ebu_tech3342_lu:'Loudness Range · EBU Tech 3342 (LU)',
+ lra_approx_lu:'Loudness Range · approximation (LU)',
+ sample_peak_dbfs:'Sample Peak (dBFS)',
+ true_peak_dbtp_16x:'True Peak · 16× estimate (dBTP)',
+ true_peak_dbfs_4x:'Historical True Peak · 4× estimate (dBFS)',
+ rms_dbfs:'RMS (dBFS)',
+ crest_factor_db:'Crest Factor (dB)',
+ spectral_centroid_hz_mean:'Spectral Centroid (Hz)',
+ spectral_bandwidth_hz_mean:'Spectral Bandwidth (Hz)',
+ spectral_rolloff_85_hz_mean:'Spectral Rolloff 85% (Hz)',
+ spectral_flatness_mean:'Spectral Flatness (ratio)',
+ estimated_tempo_bpm:'Estimated Tempo (BPM)',
+ stereo_correlation:'Stereo Correlation',
+ side_to_mid_db:'Side / Mid (dB)'
+};
+function relativeText(tag,text,className){
+ const el=document.createElement(tag);el.textContent=text;if(className)el.className=className;return el;
+}
+async function loadRelativeComparisonOptions(){
+ const tracks=$('relativeTrackSelect'),reference=$('relativeReferenceSelect'),button=$('relativeCompareBtn');
+ if(!tracks||!reference||!button)return;
+ try{
+  const response=await fetch('/api/analyses');const items=await readApiJson(response);
+  tracks.innerHTML='';reference.innerHTML='';
+  reference.append(new Option(msg('relativeCompareNoReference'),''));
+  items.forEach(item=>{
+   const label='#'+item.id+' · '+item.file_name;
+   tracks.append(new Option(label,String(item.id)));
+   reference.append(new Option(label,String(item.id)));
+  });
+  button.disabled=true;
+  tracks.onchange=()=>{button.disabled=tracks.selectedOptions.length===0||tracks.selectedOptions.length>28;};
+  reference.onchange=()=>{};
+ }catch(error){
+  $('relativeCompareStatus').textContent=msg('relativeCompareFailed')+error.message;
+ }
+}
+function renderRelativeComparison(data){
+ const host=$('relativeComparisonResult');host.innerHTML='';
+ const note=relativeText('p',data.notice||msg('relativeCompareNotice'),'dashboard-note');host.append(note);
+ const selectedReference=data.reference_track_id;
+ const heading=selectedReference===null?msg('relativeCompareNoReference'):'العمل المرجعي: '+(data.tracks.find(t=>t.id===selectedReference)?.title||'#'+selectedReference);
+ host.append(relativeText('p',heading,'field-hint'));
+ (data.metrics||[]).forEach(metric=>{
+  const section=document.createElement('section');section.className='relative-metric';
+  section.append(relativeText('h3',(relativeMetricLabels[metric.metric]||metric.metric)+' · '+metric.unit));
+  const table=document.createElement('table');table.className='relative-comparison-table';
+  const thead=document.createElement('thead'),headRow=document.createElement('tr');
+  [ 'العمل الموسيقي',msg('relativeCompareValue'),msg('relativeCompareDelta') ].forEach(label=>headRow.append(relativeText('th',label)));
+  thead.append(headRow);table.append(thead);
+  const tbody=document.createElement('tbody');
+  (metric.values||[]).forEach(value=>{
+   const row=document.createElement('tr');
+   row.append(relativeText('td',value.title));
+   row.append(relativeText('td',value.value===null?msg('relativeCompareMissing'):Number(value.value).toFixed(3)));
+   row.append(relativeText('td',value.delta_from_reference===null?'—':(value.delta_from_reference>0?'+':'')+Number(value.delta_from_reference).toFixed(3)));
+   tbody.append(row);
+  });
+  table.append(tbody);section.append(table);host.append(section);
+ });
+ host.append(relativeText('p','لا تمثل الفروق ترتيباً أو تقييماً للجودة الفنية. كما أن عرض قيمة EBU لا يعني أن TNMAA حصل على شهادة مطابقة.','note'));
+}
+$('relativeCompareBtn')?.addEventListener('click',async()=>{
+ const ids=[...$('relativeTrackSelect').selectedOptions].map(option=>Number(option.value));
+ const referenceValue=$('relativeReferenceSelect').value;
+ const referenceId=referenceValue?Number(referenceValue):null;
+ const button=$('relativeCompareBtn'),status=$('relativeCompareStatus');
+ if(!ids.length){status.textContent=msg('relativeCompareSelect');return;}
+ if(referenceId!==null&&!ids.includes(referenceId)){status.textContent='يجب أن يكون العمل المرجعي ضمن الأعمال المختارة.';return;}
+ button.disabled=true;status.textContent=msg('relativeCompareWorking');
+ try{
+  const data=await apiJson('/api/compare/relative',{method:'POST',body:JSON.stringify({analysis_ids:ids,reference_id:referenceId})});
+  renderRelativeComparison(data);status.textContent=msg('relativeCompareDone');
+ }catch(error){$('relativeComparisonResult').textContent=error.message;status.textContent=msg('relativeCompareFailed')+error.message;}
+ finally{button.disabled=$('relativeTrackSelect').selectedOptions.length===0||$('relativeTrackSelect').selectedOptions.length>28;}
+});
+loadRelativeComparisonOptions();
