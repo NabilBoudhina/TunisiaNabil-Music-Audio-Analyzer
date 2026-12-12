@@ -28,11 +28,11 @@ def finalize(job_id,file_name,result,token,expected_owner_user_id=None):
     with db() as c:
         row=c.execute("SELECT * FROM analysis_jobs WHERE id=?",(job_id,)).fetchone()
         if not row: raise RuntimeError("Unknown analysis job")
-        if row["status"]=="completed" and row["result_analysis_id"] is not None: return row["result_analysis_id"]
-        if int(row["fencing_token"] or 0)!=int(token): raise RuntimeError("Worker lost job ownership")
         owner_user_id = row["owner_user_id"] if "owner_user_id" in row.keys() else None
         if owner_user_id != expected_owner_user_id:
             raise RuntimeError("Analysis job owner changed before result finalization")
+        if row["status"]=="completed" and row["result_analysis_id"] is not None: return row["result_analysis_id"]
+        if int(row["fencing_token"] or 0)!=int(token): raise RuntimeError("Worker lost job ownership")
         if owner_user_id:
             try:
                 require_owner_column(c, "analyses")
