@@ -12,17 +12,49 @@
  </div>
  <p class="plan-disclaimer" data-plan-i18n="disclaimer">تنبيه: الأسعار والحصص أعلاه نموذج معتمد للتخطيط فقط. الحصص لم تُفعّل تقنياً بعد، ولا توجد حالياً حسابات مدفوعة أو معالجة مدفوعات. لن يتم تحصيل أي مبلغ من هذه الصفحة.</p>
 </section>
+<section class="panel external-test-stage" aria-label="Independent external test"><div class="head"><div><h2>المرحلة الأولى: الاختبار الخارجي المستقل</h2><p>يُنفّذ ويُراجع قبل الانتقال إلى أي تحليل موسيقي أو صوتي أو متعلق بـ YouTube.</p></div><span class="tag">STAGE 01 · FROZEN EXTERNAL TEST</span></div>
+<div class="instrument-ml-box external-test-box">
+ <div class="head"><div><h3 data-i18n="externalTestTitle">الاختبار الخارجي المستقل</h3><p data-i18n="externalTestSub">مجموعة منفصلة من التسجيلات لا تدخل في التدريب أو اختيار النموذج.</p></div><span class="tag">FROZEN EXTERNAL TEST</span></div>
+ <div class="vocal-warning"><b data-i18n="externalTestWarningTitle">قاعدة منهجية:</b> <span data-i18n="externalTestWarning">استخدم تسجيلات مستقلة لم تدخل مجموعة التدريب. لا تستخدم نتائج هذه المجموعة لتعديل النموذج أو ضبط إعداداته. تُقبل التدوينات بعد مراجعتها بشرياً فقط.</span></div>
+ <div class="vocal-upload-grid">
+  <label class="dropzone vocal-drop"><b data-i18n="externalAudio">ملف تسجيل خارجي</b><input id="externalTestAudioFile" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*"></label>
+  <div class="compare-grid">
+   <label><span data-i18n="segmentStart">بداية المقطع (ثانية)</span><input id="externalTestStart" type="number" min="0" step="0.01" value="0"></label>
+   <label><span data-i18n="segmentEnd">نهاية المقطع (ثانية)</span><input id="externalTestEnd" type="number" min="0.5" step="0.01" value="5"></label>
+   <label><span data-i18n="instrumentFamily">عائلة الآلة / المصدر</span><select id="externalTestFamily"><option value="voice">Voice</option><option value="strings_bowed">Bowed strings</option><option value="strings_plucked">Plucked strings</option><option value="winds_woodwind">Woodwind</option><option value="winds_brass">Brass</option><option value="percussion">Percussion</option><option value="keyboard">Keyboard</option><option value="electronic">Electronic</option><option value="other">Other</option><option value="unknown">Unknown</option></select></label>
+   <label><span data-i18n="instrumentLabel">اسم الآلة / الوصف</span><input id="externalTestLabel" type="text" list="tnmaaInstrumentSuggestions" placeholder="Oud / Ney / Bendir"></label>
+   <label><span data-i18n="annotatorName">اسم الباحث / المدوّن</span><input id="externalTestAnnotator" type="text"></label>
+   <label><span data-i18n="annotationSource">مصدر التسمية</span><select id="externalTestSource"><option value="human-listening">Human listening</option><option value="score-confirmed">Score confirmed</option><option value="metadata">Recording metadata</option><option value="expert-reviewed">Expert reviewed</option></select></label>
+  </div>
+ </div>
+ <div class="instrument-ml-box"><h4 data-i18n="recordingMetadataTitle">Recording cultural and provenance metadata</h4><div class="compare-grid">
+  <label><span data-i18n="recordingTitle">Recording title</span><input id="externalRecordingTitle" type="text"></label><label><span data-i18n="performer">Artist / performer</span><input id="externalPerformer" type="text"></label>
+  <label><span data-i18n="country">Country</span><input id="externalCountry" type="text"></label><label><span data-i18n="region">Region</span><input id="externalRegion" type="text"></label>
+  <label><span data-i18n="tradition">Musical tradition</span><input id="externalTradition" type="text"></label><label><span data-i18n="genre">Genre</span><input id="externalGenre" type="text"></label>
+  <label><span data-i18n="subgenre">Subgenre</span><input id="externalSubgenre" type="text"></label><label><span data-i18n="recordingYear">Recording year</span><input id="externalYear" type="number" min="1000" max="2100"></label>
+  <label><span data-i18n="sourceReference">Source reference / URL</span><input id="externalSourceReference" type="text"></label><label><span data-i18n="rightsStatus">Rights status</span><select id="externalRights"><option value="unknown">Unknown</option><option value="owned">Owned</option><option value="public_domain">Public domain</option><option value="licensed">Licensed</option><option value="permission_pending">Permission pending</option><option value="restricted">Restricted</option></select></label>
+  <label><span data-i18n="licenseName">License name</span><input id="externalLicense" type="text"></label><label><span data-i18n="metadataNotes">Provenance notes</span><input id="externalMetadataNotes" type="text"></label>
+ </div></div>
+ <label class="pattern-input"><span data-i18n="annotationNotes">ملاحظات التدوين</span><textarea id="externalTestNotes" rows="2"></textarea></label>
+ <div class="compare-actions"><button id="saveExternalTestAnnotationBtn" disabled data-i18n="saveExternalAnnotation">حفظ في مجموعة الاختبار الخارجي</button><button id="refreshExternalTestBtn" class="secondary-btn" data-i18n="refreshExternal">فحص جاهزية الاختبار الخارجي</button><button id="runExternalTestBtn" class="secondary-btn" data-i18n="runExternalEvaluation" disabled>تشغيل التقييم الخارجي</button></div>
+ <label><span data-i18n="externalReviewer">اسم مراجع الاختبار الخارجي</span><input id="externalTestReviewer" type="text"></label>
+ <p id="externalTestStatus" class="status" aria-live="polite"></p>
+ <div id="externalTestReadiness" class="history"></div>
+ <div id="externalTestHistory" class="history"></div>
+ <div id="externalTestResults" class="history"></div><div id="externalTestRunHistory" class="history"></div>
+</div>
+</section>
 <section class="panel"><div class="head"><div><h2 data-i18n="newAnalysis">New audio analysis</h2><p data-i18n="formats">Import MP3, WAV, FLAC, OGG or M4A · up to 12 files</p></div><span class="tag">V1.6.1 · MUSIC FIRST</span></div>
 <div class="workflow-guide" aria-label="TNMAA analysis workflow">
  <div class="workflow-guide-title"><b>مسار التحليل المتكامل</b><span>من الأغنية إلى التقرير البحثي</span></div>
  <ol class="workflow-steps">
-  <li class="current"><b>01</b><span>إدخال الأغنية</span><small>ملف صوتي + بيانات YouTube العامة</small></li>
+  <li class="current"><b>01</b><span>الاختبار الخارجي المستقل</span><small>مجموعة مجمّدة لا تدخل في التدريب أو ضبط النموذج</small></li>
   <li><b>02</b><span>التحليل الموسيقي</span><small>لحن · مقام · هارموني · إيقاع · بنية · توزيع</small></li>
   <li><b>03</b><span>التحليل الصوتي</span><small>LUFS · LRA · True Peak · طيف · ستيريو</small></li>
-  <li><b>04</b><span>تحليل YouTube</span><small>بيانات عامة، وبيانات القناة بإذن مالكها فقط</small></li>
+  <li><b>04</b><span>تحليل YouTube</span><small>البيانات العامة وبيانات القناة المصرّح بها</small></li>
   <li><b>05</b><span>التقرير الموحد</span><small>نتائج موثقة ورسوم ومقارنة مرجعية</small></li>
  </ol>
- <p class="workflow-note">يبدأ العمل بالملف الصوتي. رابط YouTube لا يُستخدم لتنزيل الصوت؛ وبيانات CTR والاحتفاظ والمشاهدة الخاصة تتطلب تصديراً من YouTube Studio أو صلاحية مالك القناة.</p>
+ <p class="workflow-note">يبدأ المسار بالاختبار الخارجي المستقل. تأتي التحاليل الموسيقية والصوتية ثم أدوات YouTube بعده؛ ولا يُستخدم رابط YouTube لتنزيل الصوت، كما تتطلب بيانات CTR والاحتفاظ الخاصة تصديراً من YouTube Studio أو إذن مالك القناة.</p>
 </div>
 <label class="dropzone" for="audioFiles"><span class="upload">↑</span><b data-i18n="choose">Choose audio files</b><span id="fileName" class="muted">No files selected</span><input id="audioFiles" type="file" multiple accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*"></label>
 <div class="audio-youtube-import" dir="auto"><label for="audioYoutubeUrl" data-i18n="youtubeUrlLabel">رابط الأغنية على YouTube (اختياري)</label><div class="audio-youtube-row"><input id="audioYoutubeUrl" type="url" inputmode="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="url"><button id="resolveAudioYoutubeBtn" type="button" class="secondary-btn" data-i18n="resolveYoutube">استخراج بيانات الأغنية</button></div><p class="note" data-i18n="youtubeUrlHelp">يستخرج الرابط البيانات العامة المتاحة مثل العنوان والقناة والسنة عند توفرها. لتحليل الصوت وقياساته، ارفع الملف الصوتي أعلاه؛ الرابط لا ينزّل الصوت.</p><p id="audioYoutubeStatus" class="status" aria-live="polite"></p><div id="audioYoutubeMetadata" class="history"></div></div>
@@ -107,36 +139,7 @@
 
 <p id="timbreDatasetStatus" class="status" aria-live="polite"></p><div id="timbreDatasetHistory" class="history"></div><div class="instrument-ml-box"><div class="head"><h3 data-i18n="globalCatalogTitle">فهرس التسجيلات التونسي والعالمي</h3><a class="export" href="/api/dataset/recording-metadata.csv" data-i18n="exportProvenance">تصدير البيانات التوثيقية CSV</a></div><div id="recordingMetadataHistory" class="history"></div></div>
 <div class="instrument-ml-box"><div class="head"><div><h3 data-i18n="instrumentMlTitle">مختبر جاهزية نموذج التعرف على الآلات</h3><p data-i18n="instrumentMlSub">قيّم توازن مجموعة البيانات واستعد لتقييم نموذج أولي دون تسريب تسجيلات المصدر بين التدريب والاختبار.</p></div><span class="tag">GROUPED HOLDOUT · BASELINE</span></div><div class="compare-actions"><button id="refreshInstrumentReadinessBtn" class="secondary-btn" data-i18n="refreshReadiness">فحص جاهزية البيانات</button><button id="runInstrumentBaselineBtn" class="secondary-btn" data-i18n="runInstrumentBaseline">تقييم النموذج الأساسي</button><button id="runInstrumentRepeatedBtn" class="secondary-btn" data-i18n="runInstrumentRepeated">تحقق متكرر من النموذج (10 مرات)</button><button id="runInstrumentModelComparisonBtn" class="secondary-btn" data-i18n="runModelComparison">مقارنة خوارزميات التصنيف</button></div><p id="instrumentMlStatus" class="status" aria-live="polite"></p><div id="instrumentReadinessResults" class="history"></div><div id="instrumentBaselineResults" class="history"></div><div id="instrumentRepeatedResults" class="history"></div><div id="instrumentModelComparisonResults" class="history"></div><p class="note" data-i18n="instrumentMlWarning">هذا تقييم أولي لخوارزمية Nearest Centroid على بياناتك فقط، وليس نموذجاً احترافياً للتعرف على الآلات. تُجمع المقاطع حسب بصمة التسجيل قبل التقسيم لمنع تسرب أجزاء التسجيل نفسه بين التدريب والاختبار.</p>
-<div class="instrument-ml-box external-test-box">
- <div class="head"><div><h3 data-i18n="externalTestTitle">الاختبار الخارجي المستقل</h3><p data-i18n="externalTestSub">مجموعة منفصلة من التسجيلات لا تدخل في التدريب أو اختيار النموذج.</p></div><span class="tag">FROZEN EXTERNAL TEST</span></div>
- <div class="vocal-warning"><b data-i18n="externalTestWarningTitle">قاعدة منهجية:</b> <span data-i18n="externalTestWarning">استخدم تسجيلات مستقلة لم تدخل مجموعة التدريب. لا تستخدم نتائج هذه المجموعة لتعديل النموذج أو ضبط إعداداته. تُقبل التدوينات بعد مراجعتها بشرياً فقط.</span></div>
- <div class="vocal-upload-grid">
-  <label class="dropzone vocal-drop"><b data-i18n="externalAudio">ملف تسجيل خارجي</b><input id="externalTestAudioFile" type="file" accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*"></label>
-  <div class="compare-grid">
-   <label><span data-i18n="segmentStart">بداية المقطع (ثانية)</span><input id="externalTestStart" type="number" min="0" step="0.01" value="0"></label>
-   <label><span data-i18n="segmentEnd">نهاية المقطع (ثانية)</span><input id="externalTestEnd" type="number" min="0.5" step="0.01" value="5"></label>
-   <label><span data-i18n="instrumentFamily">عائلة الآلة / المصدر</span><select id="externalTestFamily"><option value="voice">Voice</option><option value="strings_bowed">Bowed strings</option><option value="strings_plucked">Plucked strings</option><option value="winds_woodwind">Woodwind</option><option value="winds_brass">Brass</option><option value="percussion">Percussion</option><option value="keyboard">Keyboard</option><option value="electronic">Electronic</option><option value="other">Other</option><option value="unknown">Unknown</option></select></label>
-   <label><span data-i18n="instrumentLabel">اسم الآلة / الوصف</span><input id="externalTestLabel" type="text" list="tnmaaInstrumentSuggestions" placeholder="Oud / Ney / Bendir"></label>
-   <label><span data-i18n="annotatorName">اسم الباحث / المدوّن</span><input id="externalTestAnnotator" type="text"></label>
-   <label><span data-i18n="annotationSource">مصدر التسمية</span><select id="externalTestSource"><option value="human-listening">Human listening</option><option value="score-confirmed">Score confirmed</option><option value="metadata">Recording metadata</option><option value="expert-reviewed">Expert reviewed</option></select></label>
-  </div>
- </div>
- <div class="instrument-ml-box"><h4 data-i18n="recordingMetadataTitle">Recording cultural and provenance metadata</h4><div class="compare-grid">
-  <label><span data-i18n="recordingTitle">Recording title</span><input id="externalRecordingTitle" type="text"></label><label><span data-i18n="performer">Artist / performer</span><input id="externalPerformer" type="text"></label>
-  <label><span data-i18n="country">Country</span><input id="externalCountry" type="text"></label><label><span data-i18n="region">Region</span><input id="externalRegion" type="text"></label>
-  <label><span data-i18n="tradition">Musical tradition</span><input id="externalTradition" type="text"></label><label><span data-i18n="genre">Genre</span><input id="externalGenre" type="text"></label>
-  <label><span data-i18n="subgenre">Subgenre</span><input id="externalSubgenre" type="text"></label><label><span data-i18n="recordingYear">Recording year</span><input id="externalYear" type="number" min="1000" max="2100"></label>
-  <label><span data-i18n="sourceReference">Source reference / URL</span><input id="externalSourceReference" type="text"></label><label><span data-i18n="rightsStatus">Rights status</span><select id="externalRights"><option value="unknown">Unknown</option><option value="owned">Owned</option><option value="public_domain">Public domain</option><option value="licensed">Licensed</option><option value="permission_pending">Permission pending</option><option value="restricted">Restricted</option></select></label>
-  <label><span data-i18n="licenseName">License name</span><input id="externalLicense" type="text"></label><label><span data-i18n="metadataNotes">Provenance notes</span><input id="externalMetadataNotes" type="text"></label>
- </div></div>
- <label class="pattern-input"><span data-i18n="annotationNotes">ملاحظات التدوين</span><textarea id="externalTestNotes" rows="2"></textarea></label>
- <div class="compare-actions"><button id="saveExternalTestAnnotationBtn" disabled data-i18n="saveExternalAnnotation">حفظ في مجموعة الاختبار الخارجي</button><button id="refreshExternalTestBtn" class="secondary-btn" data-i18n="refreshExternal">فحص جاهزية الاختبار الخارجي</button><button id="runExternalTestBtn" class="secondary-btn" data-i18n="runExternalEvaluation" disabled>تشغيل التقييم الخارجي</button></div>
- <label><span data-i18n="externalReviewer">اسم مراجع الاختبار الخارجي</span><input id="externalTestReviewer" type="text"></label>
- <p id="externalTestStatus" class="status" aria-live="polite"></p>
- <div id="externalTestReadiness" class="history"></div>
- <div id="externalTestHistory" class="history"></div>
- <div id="externalTestResults" class="history"></div><div id="externalTestRunHistory" class="history"></div>
-</div>
+
 </div></section>
 <section class="panel"><div class="head"><div><h2 data-i18n="library">Analysis library</h2><p data-i18n="librarySub">Previously analyzed audio files</p></div><a href="/api/export.xlsx" class="export">Export Excel ↗</a></div><div id="history" class="history">Loading…</div></section>
 <section id="results" class="panel hidden"><div class="head"><div><h2 data-i18n="results">Analysis results</h2><p id="resultFile"></p><a id="analysisPdfLink" class="export" href="#">Download analysis PDF ↗</a></div><span class="tag">MEASUREMENTS + INDICATORS</span></div><h3>Core audio measurements</h3><div id="metricGrid" class="metrics"></div><div class="result-visual-grid"><article class="visual-card"><div class="visual-card-head"><div><h3>Frequency spectrum profile</h3><p>Relative energy by measured frequency band</p></div><span class="tag">BAND ENERGY</span></div><div id="frequencyChart" class="result-chart" role="img" aria-label="Relative energy by frequency band"></div></article><article class="visual-card"><div class="visual-card-head"><div><h3>Dynamics & loudness</h3><p>Measured values shown on a shared relative scale</p></div><span class="tag">DYNAMICS</span></div><div id="dynamicsChart" class="result-chart" role="img" aria-label="Dynamics and loudness measurements"></div></article></div><h3>Frequency-band energy · raw values</h3><div id="frequencyBands" class="metrics"></div><h3>Musical / tonal analysis</h3><div id="musicalGrid" class="metrics"></div><section class="maqam-panel"><div class="maqam-head"><div><h3 id="maqamTitle">Maqam / modal profile (exploratory)</h3><p id="maqamSubtitle">Quarter-tone pitch-class profile and template-ranked candidates; not definitive maqam recognition.</p></div><span class="tag">24-TONE PROFILE</span></div><div id="maqamCandidates" class="maqam-candidates"><p class="note">Run an advanced analysis to view exploratory modal candidates.</p></div><div id="maqamProfile" class="maqam-profile"></div><p id="maqamLimitations" class="note"></p></section><h3>Rhythm analysis</h3><div id="rhythmGrid" class="metrics"></div><h3>Arrangement indicators</h3><div id="arrangementGrid" class="metrics"></div><h3>Candidate structural boundaries</h3><p class="note">Detected novelty boundaries are not automatic verse/chorus labels. Confirm the musical form by listening.</p><div id="boundaries" class="history"></div><h3>Research notes and limitations</h3><div id="notes" class="note"></div><p><a href="/api/export.xlsx">Download complete Excel research export</a></p></section>
