@@ -1053,7 +1053,7 @@ async function loadRelativeComparisonOptions(){
 }
 function renderRelativeComparison(data){
  const host=$('relativeComparisonResult');host.innerHTML='';
- const note=relativeText('p',data.notice||msg('relativeCompareNotice'),'dashboard-note');host.append(note);
+ const note=relativeText('p',msg('relativeCompareNotice'),'dashboard-note');host.append(note);
  const selectedReference=data.reference_track_id;
  const heading=selectedReference===null?msg('relativeCompareNoReference'):msg('relativeCompareReferencePrefix')+(data.tracks.find(t=>t.id===selectedReference)?.title||'#'+selectedReference);
  host.append(relativeText('p',heading,'field-hint'));
