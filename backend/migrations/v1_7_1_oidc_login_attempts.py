@@ -1,7 +1,6 @@
 """Add short-lived, one-time Google OIDC login-attempt storage (v1.7.1).
 
-This migration is not invoked automatically. Apply only after a verified backup.
-It does not alter the production database or enable login routes.
+Not invoked automatically. Apply only after a verified backup.
 """
 from __future__ import annotations
 
@@ -34,6 +33,7 @@ def upgrade(connection: sqlite3.Connection) -> dict:
                 id TEXT PRIMARY KEY,
                 state_hash TEXT NOT NULL UNIQUE,
                 nonce_hash TEXT NOT NULL,
+                nonce_ciphertext BLOB NOT NULL,
                 code_verifier_ciphertext BLOB NOT NULL,
                 created_at TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
