@@ -51,3 +51,10 @@ def test_true_peak_runner_rejects_reusing_one_file_for_multiple_offsets(tmp_path
     assert report["summary"]["PASS"] == 1
     assert report["summary"]["ERROR"] == 3
     assert "duplicates case 20" in report["cases"][1]["reason"]
+
+
+def test_true_peak_fixture_runner_rejects_unsupported_case_number():
+    import pytest
+
+    with pytest.raises(ValueError, match="Unsupported EBU Tech 3341 true-peak case"):
+        validate_case(24, None)
