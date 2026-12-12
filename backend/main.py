@@ -36,7 +36,13 @@ from core.config import APP_NAME, APP_VERSION, DATABASE_PATH, DATA_DIR, CORS_ALL
 ROOT=Path(__file__).resolve().parent.parent
 DB=DATABASE_PATH; DB.parent.mkdir(parents=True, exist_ok=True)
 app=FastAPI(title=APP_NAME,version=APP_VERSION)
-app.add_middleware(\n    CORSMiddleware,\n    allow_origins=CORS_ALLOWED_ORIGINS,\n    allow_credentials=True,\n    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],\n    allow_headers=['Content-Type', 'Authorization', 'X-CSRF-Token'],\n)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allow_headers=['Content-Type', 'Authorization', 'X-CSRF-Token'],
+)
 ALLOWED={'.mp3','.wav','.flac','.ogg','.m4a'}
 
 from core.database import SQLiteDatabase
