@@ -42,3 +42,27 @@ def test_audio_upload_rejects_empty_file(tmp_path):
 
     assert error.value.status_code == 400
     assert not destination.exists()
+
+
+def test_uploaded_size_preserves_stream_position():
+    upload = UploadFile(filename="sample.mp3", file=io.BytesIO(b"123456"))
+    upload.file.seek(2)
+    assert main._uploaded_size(upload) == 6
+    assert upload.file.tell() == 2
+
+
+def test_audio_batch_rejects_aggregate_size_before_processing(monkeypatch):
+    monkeypatch.setattr(main, "MAX_AUDIO_BATCH_UPLOAD_BYTES", 10)
+    uploads = [
+        UploadFile(filename="one.mp3", file=io.BytesIO(b"123456")),
+        UploadFile(filename="two.mp3", file=io.BytesIO(b"abcdef")),
+    ]
+
+    async def unexpected_analyze(*args, **kwargs):
+        pytest.fail("Batch processing must not start when aggregate size is over limit")
+
+    monkeypatch.setattr(main, "analyze", unexpected_analyze)
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(main.analyze_batch(files=uploads, request=None))
+
+    assert error.value.status_code == 413
