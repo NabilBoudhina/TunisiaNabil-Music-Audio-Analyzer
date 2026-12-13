@@ -11,13 +11,13 @@ jobs:
   package:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout exact deployed commit
+      - name: Checkout exact source commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - name: Create complete source ZIP
+      - name: Create complete source ZIP outside checkout
         run: |
-          zip -r TNMAA_v1.6.1_28files_FINAL.zip . \
+          zip -r "$RUNNER_TEMP/TNMAA_v1.6.1_28files_FINAL.zip" . \
             -x ".git/*" \
                "*/.git/*" \
                "*/__pycache__/*" \
@@ -27,11 +27,12 @@ jobs:
                "*/node_modules/*" \
                "*.db" "*.sqlite" "*.sqlite3" \
                "uploads/*" "data/uploads/*" \
-               "tmp/*" "temp/*"
+               "tmp/*" "temp/*" \
+               "TNMAA_v1.6.1_28files_FINAL.zip"
       - name: Upload final ZIP artifact
         uses: actions/upload-artifact@v4
         with:
           name: TNMAA-v1.6.1-28files-FINAL
-          path: TNMAA_v1.6.1_28files_FINAL.zip
+          path: ${{ runner.temp }}/TNMAA_v1.6.1_28files_FINAL.zip
           if-no-files-found: error
           retention-days: 30
