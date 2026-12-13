@@ -403,7 +403,7 @@ async def ornamentation_analysis(file:UploadFile=File(...)):
 @app.post('/api/analyze-batch')
 async def analyze_batch(files:list[UploadFile]=File(...),advanced:bool=True):
  if not files: raise HTTPException(400,'Upload at least one audio file')
- if len(files)>12: raise HTTPException(400,'Maximum 12 files per batch')
+ if len(files)>28: raise HTTPException(400,'Maximum 28 files per batch')
  results=[]
  for file in files:
   results.append(await analyze(file,advanced))
